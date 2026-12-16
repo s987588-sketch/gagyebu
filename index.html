@@ -68,6 +68,14 @@ label{display:block;font-size:12px;color:var(--sub);margin:10px 0 4px}
 details.card summary{cursor:pointer;font-weight:600;list-style:none;display:flex;justify-content:space-between}
 details.card summary::after{content:'▾';color:var(--sub)}details.card[open] summary::after{content:'▴'}
 details.card[open] summary{margin-bottom:8px}
+.item.mv{opacity:.55}.item.mv b{color:var(--sub);font-weight:500}
+.item.plan{opacity:.7}.item.plan .ico{border:1px dashed var(--sub);background:none}
+.tag.need{background:#fff0d6;color:#a8741a}.tag.okc{background:#e4f5ee;color:#2f7a5c}.tag.pl{background:#eef1ff;color:var(--acc)}
+.ib{border:1px solid var(--line);border-radius:14px;padding:10px;margin:10px 0}
+.ib .raw{font-size:12px;color:var(--sub);white-space:pre-wrap;word-break:break-all;max-height:4.5em;overflow:hidden}
+.memo-btns{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}.memo-btns button{border:1px solid var(--line);background:var(--bg);color:var(--tx);border-radius:12px;padding:4px 10px;font-size:12px}
+.diff{background:var(--bg);border-radius:10px;padding:6px 8px;margin:4px 0;font-size:13px}
+.chk{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--sub);margin:6px 0}.chk input{width:auto}
 </style>
 </head>
 <body>
@@ -144,6 +152,7 @@ const DEF={
  accounts:[{id:'a1',name:'생활비 통장',bank:'',purpose:'생활비',base:0}],
  cards:[{id:'k1',name:'현금',kind:'현금',account:'',payDay:''},{id:'k2',name:'체크카드',kind:'체크',account:'a1',payDay:''}],
  tx:[],recurring:[],savings:[],deposits:[],loans:[],repays:[],invests:[],
+ rules:[],cardpaid:[],
  plan:{}
 };
 let S=clone(DEF);
@@ -151,7 +160,9 @@ try{const l=JSON.parse(localStorage.getItem(KEY));if(l&&l.tx)S=Object.assign(clo
 function normalize(){
  S.plan=S.plan||{};
  if(S.budget){if(!Object.keys(S.plan).length&&(S.budget.monthly||Object.keys(S.budget.byCat||{}).length))S.plan[today().slice(0,7)]={income:0,monthly:S.budget.monthly||0,byCat:S.budget.byCat||{},byCard:{}};delete S.budget}
+ ['tx','recurring','savings','deposits','loans','repays','invests','rules','cardpaid','categories','accounts','cards'].forEach(k=>{if(!Array.isArray(S[k]))S[k]=[]});
  S.tx.forEach(t=>{if(t.type==='exp'&&!t.months)t.months=1});
+ S.recurring.forEach(r=>{if(!r.kind)r.kind='exp'});
  S.categories.forEach(c=>{if(EMOJI2IC[c.icon])c.icon=EMOJI2IC[c.icon]});
 }
 normalize();
@@ -181,7 +192,8 @@ const pbOf=t=>Math.min(t.paidBefore||0,(t.months||1)-1);
 const usedSum=t=>{const k=usedParts(t);let s=0;for(let i=pbOf(t);i<k;i++)s+=portion(t,i);return s};
 const paidSum=usedSum;
 const settledSum=t=>{if(!deferredTx(t))return usedSum(t);const c=cardOf(t.card),k=usedParts(t),td=today();let s=0;for(let i=pbOf(t);i<k;i++)if(payDate(c,shiftYm(ymOf(t.date),i))<=td)s+=portion(t,i);return s};
-const accBal=a=>a.base+sum(S.tx.filter(t=>t.account===a.id),t=>t.type==='inc'?t.amount:-settledSum(t))-sum(S.deposits.filter(d=>d.account===a.id),amt)-sum(S.repays.filter(r=>r.account===a.id),amt);
+// 통장 이동(type:'move'): 보낸 통장(account)에서 빼고 받은 통장(to)에 더함. 지출·수입 합계에는 들어가지 않음
+const accBal=a=>a.base+sum(S.tx.filter(t=>t.account===a.id),t=>t.type==='inc'?t.amount:t.type==='move'?-t.amount:t.type==='exp'?-settledSum(t):0)+sum(S.tx.filter(t=>t.type==='move'&&t.to===a.id),amt)-sum(S.deposits.filter(d=>d.account===a.id),amt)-sum(S.repays.filter(r=>r.account===a.id),amt);
 const accUnpaid=a=>sum(S.tx.filter(t=>t.account===a.id&&deferredTx(t)),t=>usedSum(t)-settledSum(t));
 // ym 월에 통장에서 빠지는 신용카드 대금 (전월 사용분)
 function cardPays(ym){
@@ -199,16 +211,33 @@ const loanPaid=l=>sum(S.repays.filter(r=>r.lid===l.id),r=>r.amount-(r.interest||
 function getPlan(ym){const e=S.plan[ym];let src=e;if(!src){const k=Object.keys(S.plan).sort().filter(k=>k<ym).pop();src=k?S.plan[k]:null}
  return {income:e?e.income||0:0,monthly:src?src.monthly||0:0,byCat:src?src.byCat||{}:{},byCard:src?src.byCard||{}:{}}}
 
-let tab='home',viewYm=ymOf(today()),F={cat:'',card:'',q:''},showFilter=false,asTab='acc';
+let tab='home',viewYm=ymOf(today()),F={cat:'',card:'',q:'',needMemo:false},showFilter=false,asTab='acc';
+// 화면 설정(이 기기에만): 통장 이동 숨기기 등
+const UI={hideMove:false};try{Object.assign(UI,JSON.parse(localStorage.getItem('gagyebu.ui'))||{})}catch(e){}
+const saveUI=()=>localStorage.setItem('gagyebu.ui',JSON.stringify(UI));
 
-function applyRecurring(){
- const t=today(),ym=ymOf(t);let ch=false;
- S.recurring.forEach(r=>{
-  const date=ym+'-'+String(Math.min(r.day,daysIn(ym))).padStart(2,'0');
-  if(r.lastYm!==ym&&date<=t){const c=cardOf(r.card);
-   S.tx.push({id:uid(),date,type:'exp',kind:'고정',amount:r.amount,months:1,cat:r.cat,card:r.card,account:(c&&c.account)||r.account,memo:r.name});r.lastYm=ym;ch=true}
- });
- if(ch)save();
+// ---- 정기 지출(자동이체): 달마다 '예정'으로 보이고, 알림이 오거나 직접 누르면 '확인됨' ----
+// 종류: exp=지출, card=카드 대금(지출로 넣지 않음), sav=저축 넣기, loan=대출 상환
+const REC_KIND={exp:'지출',card:'카드 대금',sav:'저축 넣기',loan:'대출 상환'};
+const recDate=(r,ym)=>ym+'-'+String(Math.min(+r.day||1,daysIn(ym))).padStart(2,'0');
+const recStart=r=>r.from||'0000-00';
+function recDone(r,ym){
+ if(r.lastYm&&r.lastYm>=ym)return {legacy:true};  // 예전 방식(자동 입력)으로 이미 들어간 달
+ const f=x=>x.rid===r.id&&x.rym===ym;
+ return S.tx.find(f)||S.deposits.find(f)||S.repays.find(f)||S.cardpaid.find(f)||null;
+}
+// ym 달의 아직 확인 안 된 정기 지출
+const recPlanned=ym=>S.recurring.filter(r=>ym>=recStart(r)&&!recDone(r,ym)).map(r=>({r,ym,date:recDate(r,ym)}));
+function confirmRec(rid,ym,amount,date,extra){
+ const r=S.recurring.find(x=>x.id===rid);if(!r)return null;
+ amount=+amount||r.amount;date=date||recDate(r,ym);extra=extra||{};
+ const base={id:uid(),rid,rym:ym,date,amount,...extra};
+ if(r.kind==='card'){const exp=sum(cardPays(ym).filter(p=>p.card===r.card),amt);S.cardpaid.push({...base,card:r.card,account:r.account||(cardOf(r.card)||{}).account||'',expected:exp});return 'card'}
+ if(r.kind==='sav'){S.deposits.push({...base,sid:r.sid,account:r.account});return 'sav'}
+ if(r.kind==='loan'){S.repays.push({...base,lid:r.lid,interest:0,account:r.account});return 'loan'}
+ const c=cardOf(r.card);
+ S.tx.push({...base,type:'exp',kind:'고정',months:1,cat:r.cat,card:r.card||'',account:r.account||(c&&c.account)||'',memo:r.name+(amount!==r.amount?' (예정 '+won(r.amount)+')':'')});
+ return 'exp';
 }
 
 function render(){
@@ -234,7 +263,12 @@ function alerts(ym){
  return (over.length?`<div class="alert over">${ic('alert',15,'in')} 예산 초과: ${over.map(esc).join(', ')}</div>`:'')+(near.length?`<div class="alert">${ic('warn',15,'in')} 80% 이상: ${near.map(esc).join(', ')}</div>`:'');
 }
 function txItem(t){
+ if(t.type==='move')return `<div class="item mv" onclick="openTx('${t.id}')"><div class="ico">${ic('repeat')}</div><div class="grow"><div>${esc(t.memo||'통장 이동')}<span class="tag">통장 이동</span></div><div class="sub">${t.date.slice(5)} · ${esc(accName(t.account))} → ${esc(accName(t.to))}</div></div><b>${won(t.amount)}</b></div>`;
  const c=cat(t.cat);
+ if(t.needMemo)return txItemBase(t,c).replace('</div><div class="sub">','<span class="tag need">메모 필요</span></div><div class="sub">');
+ return txItemBase(t,c);
+}
+function txItemBase(t,c){
  return `<div class="item" onclick="openTx('${t.id}')"><div class="ico">${ic(c.icon)}</div><div class="grow"><div>${esc(t.memo||c.name)}${t.kind==='고정'?'<span class="tag">고정</span>':''}${t.inst?`<span class="tag">할부 ${t.inst}</span>`:(t.months||1)>1?`<span class="tag">할부 ${t.months}개월</span>`:''}</div><div class="sub">${t.date.slice(5)} · ${esc(c.name)}${t.type==='exp'?' · '+esc(cardName(t.card))+' → '+esc(accName(t.account)):' · '+esc(accName(t.account))}</div></div><b class="${t.type}">${t.type==='inc'?'+':'-'}${won(t.amount)}</b></div>`;
 }
 
@@ -247,7 +281,7 @@ function vHome(){
  const cards=S.cards.filter(c=>cardUse[c.id]||P.byCard[c.id]);
  const catUse={};ex.forEach(t=>catUse[t.cat]=(catUse[t.cat]||0)+t.amount);
  const cats=S.categories.filter(c=>c.type==='exp'&&(catUse[c.id]||P.byCat[c.id]));
- return `${monthBar()}<div style="height:10px"></div>${alerts(viewYm)}
+ return `${monthBar()}<div style="height:10px"></div>${inboxBanner()}${alerts(viewYm)}
  <div class="card"><div class="row sp"><span class="sub">${ymLabel(viewYm)} 수입</span><button class="btn sm" onclick="openPlan()">예산 편집</button></div>
  <div class="big">${won(inc)}</div>
  <div class="sub">${P.income?'예상 '+won(P.income):'예상 수입 미입력'} · 실제 입금 ${won(incAct)}${P.income&&incAct?` (${incAct>=P.income?'+':'-'}${won(Math.abs(incAct-P.income))})`:''}</div>
@@ -255,7 +289,7 @@ function vHome(){
  <div class="sub" style="margin-top:8px">소비 기준 = 수입 − 이번 달에 쓴 돈 · 출금 기준 = 수입 − 이번 달 통장에서 실제로 나가는 돈(전월 카드값 포함)</div></div>
  <div class="card"><div class="row sp"><b>이번 달 쓸 금액</b><span class="sub">${P.monthly?'예산 '+won(P.monthly):'미설정'}</span></div>
  ${P.monthly?`<div class="big ${exp>P.monthly?'exp':''}">${won(P.monthly-exp)}</div><div class="bar"><i class="${exp>P.monthly?'over':exp/P.monthly>=.8?'warn':''}" style="width:${Math.min(exp/P.monthly*100,100)}%"></i></div><div class="sub" style="margin-top:2px">${won(exp)} 사용 (${Math.round(exp/P.monthly*100)}%)</div>`:'<div class="sub" style="margin-top:6px">예산 편집에서 입력해보세요</div>'}</div>
- ${cardPayCard(viewYm,cpay,cpayT,nextT)}
+ ${cardPayCard(viewYm,cpay,cpayT,nextT)}${recCard(viewYm)}
  <h2>카테고리별 지출 <span class="sub">${won(exp)}</span></h2><div class="card">${colChart(viewYm)}</div>
  <h2>카드별 사용금액 <span class="sub">(할부 포함)</span></h2><div class="card">${cards.length?cards.map(c=>budRow('card',c.name,cardUse[c.id]||0,P.byCard[c.id]||0)).join(''):'<div class="empty">카드 사용 내역이 없어요</div>'}</div>
  <h2>카테고리별 예산</h2><div class="card">${cats.length?cats.map(c=>budRow(c.icon,c.name,catUse[c.id]||0,P.byCat[c.id]||0)).join(''):'<div class="empty">지출이나 예산이 있는 카테고리가 없어요</div>'}</div>`;
@@ -268,6 +302,16 @@ function cardPayCard(ym,cpay,cpayT,nextT){
   return `<div class="item" style="padding:8px 0"><div class="ico">${ic('card')}</div><div class="grow">${esc(c.name)}<div class="sub">결제일 ${c.payDay}일 · ${+prev.slice(5)}월 사용분 ${won(pay)} 출금</div></div><div style="text-align:right"><div class="sub">다음 달 출금 예정</div><b>${won(nx)}</b></div></div>`}).join('');
  return `<div class="card"><div class="row sp"><b>카드 결제 일정</b><span class="sub">신용카드</span></div>
  <div class="grid2" style="margin-top:8px"><div><div class="sub">이번 달 출금 (${+prev.slice(5)}월 사용분)</div><b class="exp">${won(cpayT)}</b></div><div><div class="sub">다음 달 출금 예정 (이번 달 사용분)</div><b>${won(nextT)}</b></div></div>${rows}</div>`;
+}
+// 정기 지출 요약: 확인됨 / 예정
+function recCard(ym){
+ if(!S.recurring.length)return '';
+ const act=S.recurring.filter(r=>ym>=recStart(r)),pl=recPlanned(ym),done=act.length-pl.length,td=today();
+ const late=pl.filter(p=>p.date<td);
+ const cps=S.cardpaid.filter(c=>c.rym===ym&&c.expected!=null&&Math.round(c.amount)!==Math.round(c.expected));
+ return `<div class="card" onclick="tab='list';render()"><div class="row sp"><b>정기 지출 (자동이체)</b><span class="sub">확인됨 ${done} · 예정 ${pl.length}</span></div>
+ <div class="sub" style="margin-top:4px">아직 안 나간 예정 금액 ${won(sum(pl,p=>p.r.amount))}${late.length?` · <b class="exp">날짜가 지났는데 확인 안 된 것 ${late.length}건</b>`:''}</div>
+ ${cps.map(c=>`<div class="alert" style="margin:8px 0 0">${ic('warn',15,'in')} ${esc(cardName(c.card))} 결제 ${won(c.amount)} · 가계부 계산 ${won(c.expected)} · 차이 ${won(c.amount-c.expected)}</div>`).join('')}</div>`;
 }
 function openPlan(){
  const P=getPlan(viewYm),e=S.plan[viewYm]||{};
@@ -294,14 +338,21 @@ function monthEntries(ym){
  if(!F.cat)cardPays(ym).forEach(pp=>{if(!F.card||F.card===pp.card)out.push({date:pp.date,p:pp})});
  incOf(ym).forEach(t=>{if(!F.card)out.push({date:t.date,t})});
  if(!F.cat&&!F.card){S.deposits.filter(d=>ymOf(d.date)===ym).forEach(d=>out.push({date:d.date,d}));S.repays.filter(r=>ymOf(r.date)===ym).forEach(r=>out.push({date:r.date,r}))}
+ if(!F.cat&&!F.card&&!UI.hideMove)S.tx.filter(t=>t.type==='move'&&ymOf(t.date)===ym).forEach(t=>out.push({date:t.date,t}));
+ if(!F.cat){recPlanned(ym).forEach(p=>{if(!F.card||F.card===p.r.card)out.push({date:p.date,pl:p})});S.cardpaid.filter(c=>c.rym===ym&&(!F.card||F.card===c.card)).forEach(c=>out.push({date:c.date,cp:c}))}
  return out.filter(e=>{
+  if(F.needMemo&&!(e.t&&e.t.needMemo))return false;
   if(e.t){if(F.cat&&e.t.cat!==F.cat)return false;if(F.card&&e.t.card!==F.card)return false;if(q&&!((e.t.memo||'').includes(q)||cat(e.t.cat).name.includes(q)))return false}
+  else if(e.pl){if(q&&!e.pl.r.name.includes(q))return false}
+  else if(e.cp){if(q&&!(cardName(e.cp.card)+' 카드 대금').includes(q))return false}
   else if(e.p){if(q&&!(cardName(e.p.card)+' 카드 대금').includes(q))return false}
   else if(q){const n=e.d?(S.savings.find(s=>s.id===e.d.sid)||{}).name:(S.loans.find(l=>l.id===e.r.lid)||{}).name;if(!(n||'').includes(q))return false}
   return true}).sort((a,b)=>b.date.localeCompare(a.date));
 }
 function entryRow(e){
  if(e.t)return txItem(e.t);
+ if(e.pl){const r=e.pl.r,late=e.pl.date<today();return `<div class="item plan" onclick="openConfirmRec('${r.id}','${e.pl.ym}')"><div class="ico">${ic('repeat')}</div><div class="grow"><div>${esc(r.name)}<span class="tag pl">예정</span>${late?'<span class="tag need">확인 필요</span>':''}</div><div class="sub">${esc(REC_KIND[r.kind]||'지출')} · ${r.kind==='card'?esc(cardName(r.card)):esc(accName(r.account||(cardOf(r.card)||{}).account))} · 눌러서 확인</div></div><b class="sub">${won(r.amount)}</b></div>`}
+ if(e.cp){const c=e.cp,df=c.expected!=null?c.amount-c.expected:0;return `<div class="item" onclick="openCardPaid('${c.id}')"><div class="ico">${ic('card')}</div><div class="grow"><div>${esc(cardName(c.card))} 카드 대금<span class="tag okc">결제 확인됨</span></div><div class="sub">${esc(accName(c.account))}${c.expected!=null?' · 가계부 계산 '+won(c.expected)+(Math.round(df)?' · <b class="exp">차이 '+won(df)+'</b>':' · 같음'):''}</div></div><b class="sub">${won(c.amount)}</b></div>`}
  if(e.p){const c=cardOf(e.p.card)||{name:'(삭제됨)'},fut=e.p.date>today();return `<div class="item"><div class="ico">${ic('card')}</div><div class="grow"><div>${esc(c.name)} 카드 대금<span class="tag">${fut?'출금 예정':'출금'}</span></div><div class="sub">${+e.p.prev.slice(5)}월 사용분 · ${esc(accName(e.p.account))}</div></div><b>-${won(e.p.amount)}</b></div>`}
  if(e.d){const s=S.savings.find(x=>x.id===e.d.sid)||{name:'(삭제됨)'};return `<div class="item" onclick="openDeposit('${e.d.sid}','${e.d.id}')"><div class="ico">${ic('coins')}</div><div class="grow"><div>${esc(s.name)}<span class="tag">저축</span></div><div class="sub">${esc(accName(e.d.account))}</div></div><b>-${won(e.d.amount)}</b></div>`}
  const l=S.loans.find(x=>x.id===e.r.lid)||{name:'(삭제됨)'};
@@ -310,7 +361,7 @@ function entryRow(e){
 function listBodyHtml(){
  const E=monthEntries(viewYm),isE=e=>e.t&&e.t.type==='exp',isI=e=>e.t&&e.t.type==='inc';
  const ex=sum(E.filter(isE),e=>e.t.amount),inc=sum(E.filter(isI),e=>e.t.amount),sv=sum(E.filter(e=>e.d),e=>e.d.amount)+sum(E.filter(e=>e.r),e=>e.r.amount),cp=sum(E.filter(e=>e.p),e=>e.p.amount);
- const head=(F.cat||F.card||F.q.trim())
+ const head=(F.cat||F.card||F.q.trim()||F.needMemo)
   ?`<div class="card"><div class="row sp"><span class="sub">${E.length}건</span><span><b class="inc">+${won(inc)}</b> &nbsp; <b class="exp">-${won(ex)}</b></span></div></div>`
   :`<div class="card"><div class="grid2"><div><div class="sub">수입</div><b class="inc">${won(inc)}</b></div><div><div class="sub">소비 지출</div><b class="exp">${won(ex)}</b></div><div><div class="sub">저축·상환</div><b>${won(sv)}</b></div><div><div class="sub">남는 돈</div><b class="${inc-ex-sv<0?'exp':'inc'}">${won(inc-ex-sv)}</b></div></div>${cp?`<div class="sub" style="margin-top:8px">이 달 통장에서 나간 카드 대금 ${won(cp)} (전월 사용분, 소비에는 포함 안 됨)</div>`:''}</div>`;
  const days={};E.forEach(e=>(days[e.date]=days[e.date]||[]).push(e));
@@ -321,10 +372,12 @@ function listBodyHtml(){
 const renderList=()=>{$('listWrap').innerHTML=listBodyHtml()};
 function vList(){
  const opt=(arr,v,all)=>`<option value="">${all}</option>`+arr.map(x=>`<option value="${x.id}" ${v===x.id?'selected':''}>${esc(x.name)}</option>`).join('');
- return `${monthBar()}<div class="row" style="margin-top:10px"><input placeholder="메모·카테고리 검색" value="${esc(F.q)}" oninput="F.q=this.value;renderList()" style="flex:1"><button class="btn ghost" onclick="showFilter=!showFilter;render()">필터</button></div>
+ const nm=S.tx.filter(t=>t.needMemo).length;
+ return `${monthBar()}${inboxBanner()}<div class="row" style="margin-top:10px"><input placeholder="메모·카테고리 검색" value="${esc(F.q)}" oninput="F.q=this.value;renderList()" style="flex:1"><button class="btn ghost" onclick="showFilter=!showFilter;render()">필터</button></div>
+ <div class="row" style="margin-top:6px;flex-wrap:wrap"><label class="chk"><input type="checkbox" ${UI.hideMove?'checked':''} onchange="UI.hideMove=this.checked;saveUI();render()"> 통장 이동 숨기기</label>${nm?`<button class="btn ghost sm" onclick="F.needMemo=!F.needMemo;render()">${F.needMemo?'전체 보기':'메모 필요 '+nm+'건'}</button>`:''}</div>
  ${showFilter?`<div class="card" style="margin-top:8px"><label>카테고리</label><select onchange="F.cat=this.value;render()">${opt(S.categories,F.cat,'전체')}</select>
  <label>카드(결제수단)</label><select onchange="F.card=this.value;render()">${opt(S.cards,F.card,'전체')}</select>
- <div style="margin-top:10px"><button class="btn ghost sm" onclick="F={cat:'',card:'',q:''};render()">초기화</button></div></div>`:''}
+ <div style="margin-top:10px"><button class="btn ghost sm" onclick="F={cat:'',card:'',q:'',needMemo:false};render()">초기화</button></div></div>`:''}
  <div id="listWrap" style="margin-top:10px">${listBodyHtml()}</div>`;
 }
 
@@ -447,10 +500,12 @@ function vSet(){
  const sec=(title,add,body)=>{const k=title.replace(/<[^>]+>/g,'').trim();return `<details class="card" data-k="${esc(k)}" ${secOpen(k,false)?'open':''} ontoggle="toggleSec(this.dataset.k,this.open)"><summary><span>${title}</span></summary>${add?`<div style="margin-bottom:6px"><button class="btn sm" onclick="${add}">+ 추가</button></div>`:''}${body}</details>`};
  return `<h2>관리</h2>
  ${syncSec()}
- ${sec(ic('repeat',18,'in')+' 고정 지출 (매월 자동 입력)','openRec()',S.recurring.length?S.recurring.map(r=>`<div class="item" onclick="openRec('${r.id}')"><div class="ico">${ic('repeat')}</div><div class="grow">${esc(r.name)}<div class="sub">매월 ${r.day}일 · ${esc(cat(r.cat).name)} · ${esc(cardName(r.card))}</div></div><b class="exp">${won(r.amount)}</b></div>`).join(''):'<div class="empty">월세, 구독료, 카드값 등을 등록하면<br>매월 자동 입력돼요</div>')}
+ ${inboxSec()}
+ ${sec(ic('repeat',18,'in')+' 정기 지출 (자동이체)','openRec()',S.recurring.length?S.recurring.map(r=>`<div class="item" onclick="openRec('${r.id}')"><div class="ico">${ic('repeat')}</div><div class="grow">${esc(r.name)}<div class="sub">매월 ${r.day}일 · ${esc(REC_KIND[r.kind]||'지출')}${r.kind==='exp'?' · '+esc(cat(r.cat).name):r.kind==='card'?' · '+esc(cardName(r.card)):''}</div></div><b class="exp">${won(r.amount)}</b></div>`).join(''):'<div class="empty">휴대폰 요금, 보험, 카드 대금, 적금, 대출 같은 자동이체를 등록하면<br>매달 \'예정\'으로 보이고, 알림이 오면 \'확인됨\'이 돼요</div>')}
+ ${sec(ic('tag',18,'in')+' 분류 규칙 (가게 이름 → 카테고리)','openRule()',rulesBody())}
  ${sec(ic('card',18,'in')+' 카드','openCard()',S.cards.map(c=>`<div class="item" onclick="openCard('${c.id}')"><div class="ico">${ic('card')}</div><div class="grow">${esc(c.name)}<div class="sub">${esc(c.kind)} · 결제 통장 ${esc(accName(c.account))}${c.payDay?' · 결제일 '+c.payDay+'일':''}</div></div></div>`).join(''))}
  ${sec(ic('tag',18,'in')+' 카테고리','openCat()',S.categories.map(c=>`<div class="item" onclick="openCat('${c.id}')"><div class="ico">${ic(c.icon)}</div><div class="grow">${esc(c.name)}</div><span class="sub">${c.type==='inc'?'수입':'지출'}</span></div>`).join(''))}
- ${sec(ic('bank',18,'in')+' 통장','openAcc()',S.accounts.map(a=>`<div class="item" onclick="openAcc('${a.id}')"><div class="ico">${ic('bank')}</div><div class="grow">${esc(a.name)}<div class="sub">${esc(a.bank||'')} ${esc(a.purpose||'')}</div></div></div>`).join(''))}
+ ${sec(ic('bank',18,'in')+' 통장','openAcc()',S.accounts.map(a=>`<div class="item" onclick="openAcc('${a.id}')"><div class="ico">${ic('bank')}</div><div class="grow">${esc(a.name)}<div class="sub">${esc(a.bank||'')} ${esc(a.purpose||'')}</div></div></div>`).join('')+`<div style="margin-top:10px"><button class="btn ghost sm" onclick="openMoveFinder()">내 통장끼리 옮긴 돈 찾기</button></div><div class="sub" style="margin-top:4px">예전에 지출·수입으로 잘못 들어간 통장 이동을 찾아서, 하나씩 확인하고 바꿔요.</div>`)}
  ${sec(ic('save',18,'in')+' 데이터 백업·삭제','',`<div class="row"><button class="btn" onclick="exportData()">내보내기</button><button class="btn ghost" onclick="$('imp').click()">가져오기</button><input id="imp" type="file" accept=".json" hidden onchange="importData(this.files[0])"></div><div class="sub" style="margin-top:8px">현재 데이터 전체를 파일로 내려받거나, 내려받은 파일로 되돌릴 수 있어요.</div>
  <div style="margin-top:14px"><button class="btn del" onclick="clearTx()">지출·수입 내역 전체 삭제</button></div><div class="sub" style="margin-top:6px">지출·수입 내역만 지워요. 저축 납입·대출 상환 기록, 예산, 통장·카드·카테고리·고정 지출 설정은 남아요.</div>`)}`;
 }
@@ -472,11 +527,23 @@ const accSel=(id,v)=>`<select id="${id}">${opts(S.accounts,v,'선택 안 함',a=
 // + 버튼: 지출·수입·저축 납입·대출 상환을 한 곳에서
 function openAdd(kind){
  kind=kind||'exp';
- modal(`<div class="seg">${[['exp','지출'],['inc','수입'],['dep','저축 납입'],['rep','대출 상환']].map(([k,l])=>`<button class="${k===kind?'on':''}" onclick="openAdd('${k}')">${l}</button>`).join('')}</div><div id="addbody" style="margin-top:6px"></div>`);
+ modal(`<div class="seg">${[['exp','지출'],['inc','수입'],['move','통장 이동'],['dep','저축 납입'],['rep','대출 상환']].map(([k,l])=>`<button class="${k===kind?'on':''}" onclick="openAdd('${k}')">${l}</button>`).join('')}</div><div id="addbody" style="margin-top:6px"></div>`);
  const b=$('addbody');
  if(kind==='dep'){if(!S.savings.length){b.innerHTML=`<div class="empty">저축 항목이 없어요<br><button class="btn sm" style="margin-top:10px" onclick="closeM();tab='assets';asTab='sav';render();openSav()">저축 추가하기</button></div>`}else b.innerHTML=depForm(null)}
  else if(kind==='rep'){if(!S.loans.length){b.innerHTML=`<div class="empty">대출 항목이 없어요<br><button class="btn sm" style="margin-top:10px" onclick="closeM();tab='assets';asTab='loan';render();openLoan()">대출 추가하기</button></div>`}else b.innerHTML=repForm(null)}
+ else if(kind==='move')b.innerHTML=moveForm(null);
  else{b.innerHTML=txForm(null,kind);initTx(kind,null)}
+}
+// 통장 이동: 내 통장끼리 옮긴 돈. 지출·수입 합계에 들어가지 않고 두 통장 잔액만 바뀜
+function moveForm(t){
+ const id=t&&t.id;t=t||{date:today(),amount:'',account:S.accounts[0]&&S.accounts[0].id,to:S.accounts[1]&&S.accounts[1].id,memo:''};
+ return `<div class="sub" style="margin-top:8px">내 통장끼리 옮긴 돈이에요. 지출·수입 합계에는 들어가지 않아요.</div>${fld('금액',num('m_amt',t.amount,'0'))}${fld('날짜',dat('m_date',t.date))}${fld('보낸 통장',accSel('m_from',t.account))}${fld('받은 통장',accSel('m_to',t.to))}${fld('메모',txt('m_memo',t.memo,'예: 생활비 옮김'))}${foot(id,`saveMove('${id||''}')`,`rm('tx','${id}')`)}`;
+}
+function saveMove(id){
+ const amount=+$('m_amt').value,from=$('m_from').value,to=$('m_to').value;
+ if(!(amount>0))return alert('금액을 입력하세요');if(!from||!to||from===to)return alert('보낸 통장과 받은 통장을 서로 다르게 고르세요');
+ const o=S.tx.find(x=>x.id===id),v={date:$('m_date').value||today(),type:'move',amount,account:from,to,memo:$('m_memo').value.trim()};
+ if(o){Object.keys(o).forEach(k=>{if(k!=='id')delete o[k]});Object.assign(o,v)}else S.tx.push({id:uid(),...v});done();
 }
 let txType='exp',txKind='변동';
 function txForm(t,ty){
@@ -500,12 +567,15 @@ function instNote(){
  $('pbRow').style.display=n>1?'':'none';
  $('instNote').textContent=n>1?(a>0?`매월 약 ${won(a/n)}씩 ${n}개월간 소비·예산·카드 사용액에 반영돼요. `:'')+(pb>0?`이미 낸 ${pb}회는 통장 잔액과 카드 결제에서 빼고, 앞으로 낼 ${n-pb}회만 반영해요. (금액은 월 할부금 × 개월 수)`:'금액은 월 할부금 × 개월 수 (이자 포함)로 넣으면 정확해요.'):'';
 }
-function openTx(id){const t=S.tx.find(x=>x.id===id);modal(`<h1>내역 수정</h1>${txForm(t,t.type)}`);initTx(t.type,t)}
+function openTx(id){const t=S.tx.find(x=>x.id===id);if(!t)return;
+ if(t.type==='move')return modal(`<h1>통장 이동 수정</h1>${moveForm(t)}`);
+ modal(`<h1>내역 수정</h1>${t.needMemo?'<div class="alert">무엇을 샀는지 메모에 적어 주세요.</div>':''}${txForm(t,t.type)}`);initTx(t.type,t)}
 function saveTx(id,ty){
  const amount=+$('f_amt').value;if(!(amount>0))return alert('금액을 입력하세요');
  const c=ty==='exp'?cardOf($('f_card').value):null;
  const mo=ty==='exp'?Math.min(36,Math.max(1,Math.round(+$('f_mo').value||1))):1,pb=ty==='exp'?Math.max(0,Math.min(mo-1,Math.round(+$('f_pb').value||0))):0;
  const v={date:$('f_date').value||today(),type:ty,kind:ty==='exp'?txKind:'',amount,months:mo,paidBefore:pb,cat:$('f_cat').value,card:ty==='exp'?$('f_card').value:'',account:$('f_acc').value,memo:$('f_memo').value.trim()};
+ const old=S.tx.find(x=>x.id===id);if(old&&old.needMemo&&v.memo&&v.memo!==old.memo)v.needMemo=false;
  upsert('tx',id,v);save();closeM();render();
  if(ty==='exp'&&ymOf(v.date)===ymOf(today())){const a=alerts(ymOf(v.date));if(a)setTimeout(()=>alert(a.replace(/<[^>]+>/g,'\n').replace(/\n+/g,'\n').trim()),50)}
 }
@@ -514,10 +584,10 @@ function saveTx(id,ty){
 const BANKS=['KB국민은행','신한은행','우리은행','하나은행','SC제일은행','한국씨티은행','NH농협은행','IBK기업은행','KDB산업은행','SH수협은행','iM뱅크','부산은행','경남은행','광주은행','전북은행','제주은행','카카오뱅크','케이뱅크','토스뱅크','새마을금고','지역 농·축협'];
 const bankSel=v=>`<select id="a_k"><option value="">선택 안 함</option>${(v&&!BANKS.includes(v)?[v]:[]).concat(BANKS).map(b=>`<option ${b===v?'selected':''}>${esc(b)}</option>`).join('')}</select>`;
 function openAcc(id){
- const a=S.accounts.find(x=>x.id===id)||{name:'',bank:'',purpose:'',base:0};
- modal(`<h1>${id?'통장 수정':'통장 추가'}</h1>${fld('이름',txt('a_n',a.name,'예: 하나 주거래'))}${fld('은행',bankSel(a.bank))}${fld('용도',txt('a_p',a.purpose,'예: 생활비 / 비상금 / 여행'))}${fld('기초 잔액',num('a_b',a.base))}${foot(id,`saveAcc('${id||''}')`,`rm('accounts','${id}')`)}`);
+ const a=S.accounts.find(x=>x.id===id)||{name:'',bank:'',purpose:'',base:0,alias:''};
+ modal(`<h1>${id?'통장 수정':'통장 추가'}</h1>${fld('이름',txt('a_n',a.name,'예: 하나 주거래'))}${fld('은행',bankSel(a.bank))}${fld('용도',txt('a_p',a.purpose,'예: 생활비 / 비상금 / 여행'))}${fld('기초 잔액',num('a_b',a.base))}${fld('알림에 나오는 이름 (선택, 예: 국민 1234 · 쉼표로 여러 개)',txt('a_al',a.alias||'','은행 알림에서 이 통장을 알아보는 말'))}${foot(id,`saveAcc('${id||''}')`,`rm('accounts','${id}')`)}`);
 }
-function saveAcc(id){const n=$('a_n').value.trim();if(!n)return;upsert('accounts',id,{name:n,bank:$('a_k').value.trim(),purpose:$('a_p').value.trim(),base:+$('a_b').value||0});done()}
+function saveAcc(id){const n=$('a_n').value.trim();if(!n)return;upsert('accounts',id,{name:n,bank:$('a_k').value.trim(),purpose:$('a_p').value.trim(),base:+$('a_b').value||0,alias:$('a_al').value.trim()});done()}
 
 function openSav(id){
  const s=S.savings.find(x=>x.id===id)||{name:'',type:'적금',monthly:'',maturity:'',target:'',base:0,account:S.accounts[0]&&S.accounts[0].id};
@@ -560,14 +630,48 @@ function pickIcon(n,b){$('c_i').value=n;document.querySelectorAll('.picker butto
 function saveCat(id){const n=$('c_n').value.trim();if(!n)return;upsert('categories',id,{name:n,icon:$('c_i').value||'box',type:$('c_t').value});done()}
 function openCard(id){
  const c=S.cards.find(x=>x.id===id)||{name:'',kind:'신용',account:'',payDay:''};
- modal(`<h1>${id?'카드 수정':'카드 추가'}</h1>${fld('카드/결제수단 이름',txt('k_n',c.name,'예: 신한 체크'))}${fld('종류',`<select id="k_t">${['신용','체크','현금','계좌이체'].map(x=>`<option ${c.kind===x?'selected':''}>${x}</option>`).join('')}</select>`)}${fld('결제 통장',accSel('k_a',c.account))}${fld('결제일 (일)',num('k_d',c.payDay))}<div class="sub" style="margin-top:6px">신용카드는 결제일을 입력하면 <b>사용한 달의 다음 달 그 날짜</b>에 결제 통장에서 차감돼요. 비워 두거나 체크·현금이면 사용 즉시 차감돼요.<br>결제 통장이 매번 다른 결제수단(예: 계좌이체)은 종류를 <b>계좌이체</b>로 하고 결제 통장을 비워 두세요. 입력할 때마다 통장을 고를 수 있어요.</div>${foot(id,`saveCard('${id||''}')`,`rm('cards','${id}')`)}`);
+ modal(`<h1>${id?'카드 수정':'카드 추가'}</h1>${fld('카드/결제수단 이름',txt('k_n',c.name,'예: 신한 체크'))}${fld('종류',`<select id="k_t">${['신용','체크','현금','계좌이체'].map(x=>`<option ${c.kind===x?'selected':''}>${x}</option>`).join('')}</select>`)}${fld('결제 통장',accSel('k_a',c.account))}${fld('결제일 (일)',num('k_d',c.payDay))}${fld('알림에 나오는 이름 (선택, 예: 신한카드 1234 · 쉼표로 여러 개)',txt('k_al',c.alias||'','카드 알림에서 이 카드를 알아보는 말'))}<div class="sub" style="margin-top:6px">신용카드는 결제일을 입력하면 <b>사용한 달의 다음 달 그 날짜</b>에 결제 통장에서 차감돼요. 비워 두거나 체크·현금이면 사용 즉시 차감돼요.<br>결제 통장이 매번 다른 결제수단(예: 계좌이체)은 종류를 <b>계좌이체</b>로 하고 결제 통장을 비워 두세요. 입력할 때마다 통장을 고를 수 있어요.</div>${foot(id,`saveCard('${id||''}')`,`rm('cards','${id}')`)}`);
 }
-function saveCard(id){const n=$('k_n').value.trim();if(!n)return;upsert('cards',id,{name:n,kind:$('k_t').value,account:$('k_a').value,payDay:$('k_d').value});done()}
+function saveCard(id){const n=$('k_n').value.trim();if(!n)return;upsert('cards',id,{name:n,kind:$('k_t').value,account:$('k_a').value,payDay:$('k_d').value,alias:$('k_al').value.trim()});done()}
 function openRec(id){
- const r=S.recurring.find(x=>x.id===id)||{name:'',amount:'',day:1,cat:'c3',card:S.cards[0]&&S.cards[0].id,account:S.accounts[0]&&S.accounts[0].id};
- modal(`<h1>${id?'고정 지출 수정':'고정 지출 추가'}</h1>${fld('이름',txt('r_n',r.name,'예: 월세, 넷플릭스, 신한카드값'))}${fld('금액',num('r_a',r.amount))}${fld('매월 날짜(일)',`<input id="r_d" type="number" min="1" max="31" value="${r.day}">`)}${fld('카테고리',`<select id="r_c">${opts(S.categories.filter(c=>c.type==='exp'),r.cat)}</select>`)}${fld('카드',`<select id="r_k">${opts(S.cards,r.card)}</select>`)}${fld('통장 (카드에 결제 통장이 있으면 그쪽 사용)',accSel('r_acc',r.account))}${foot(id,`saveRec('${id||''}')`,`rm('recurring','${id}')`)}`);
+ const r=S.recurring.find(x=>x.id===id)||{name:'',kind:'exp',amount:'',day:1,cat:'c3',card:'',account:S.accounts[0]&&S.accounts[0].id,sid:'',lid:'',kw:''};
+ const k=r.kind||'exp';
+ modal(`<h1>${id?'정기 지출 수정':'정기 지출 추가'}</h1><div class="sub" style="margin-top:4px">매달 '예정'으로 보이다가, 알림이 오거나 직접 누르면 '확인됨'이 돼요.</div>
+ ${fld('종류',`<select id="r_t" onchange="recKindUI()">${Object.entries(REC_KIND).map(([v,l])=>`<option value="${v}" ${k===v?'selected':''}>${l}</option>`).join('')}</select>`)}
+ ${fld('이름',txt('r_n',r.name,'예: 휴대폰 요금, 신한카드 대금, 청년적금'))}${fld('예정 금액 (달마다 다르면 대략)',num('r_a',r.amount))}${fld('매월 날짜(일)',`<input id="r_d" type="number" min="1" max="31" value="${r.day}">`)}
+ <div id="r_exp">${fld('카테고리',`<select id="r_c">${opts(S.categories.filter(c=>c.type==='exp'),r.cat)}</select>`)}${fld('결제수단',`<select id="r_k">${opts(S.cards,r.card,'통장에서 바로 (자동이체)')}</select>`)}</div>
+ <div id="r_card">${fld('어느 카드의 대금인가요?',`<select id="r_kc">${opts(S.cards.filter(c=>c.kind==='신용'),r.card)}</select>`)}<div class="sub">카드 대금은 이미 카드로 쓴 돈이라 지출로 다시 넣지 않아요. 알림 금액과 가계부 계산이 다르면 알려 드려요.</div></div>
+ <div id="r_sav">${fld('저축 항목',`<select id="r_s">${opts(S.savings,r.sid)}</select>`)}</div>
+ <div id="r_loan">${fld('대출 항목',`<select id="r_l">${opts(S.loans,r.lid)}</select>`)}</div>
+ ${fld('출금 통장',accSel('r_acc',r.account))}
+ ${fld('알림에 나오는 이름 (선택, 예: KT, 삼성화재)',txt('r_kw',r.kw||'','비우면 이름으로 찾아요'))}
+ ${foot(id,`saveRec('${id||''}')`,`rm('recurring','${id}')`)}`);
+ recKindUI();
 }
-function saveRec(id){const n=$('r_n').value.trim(),a=+$('r_a').value;if(!n||!(a>0))return alert('이름과 금액을 입력하세요');const v={name:n,amount:a,day:Math.min(Math.max(+$('r_d').value||1,1),31),cat:$('r_c').value,card:$('r_k').value,account:$('r_acc').value};const o=S.recurring.find(x=>x.id===id);if(o)Object.assign(o,v);else S.recurring.push({id:uid(),lastYm:'',...v});save();applyRecurring();closeM();render()}
+function recKindUI(){const k=$('r_t').value;['exp','card','sav','loan'].forEach(x=>$('r_'+x).style.display=x===k?'':'none')}
+function saveRec(id){
+ const n=$('r_n').value.trim(),a=+$('r_a').value,k=$('r_t').value;if(!n||!(a>0))return alert('이름과 금액을 입력하세요');
+ const v={name:n,kind:k,amount:a,day:Math.min(Math.max(+$('r_d').value||1,1),31),account:$('r_acc').value,kw:$('r_kw').value.trim(),cat:'',card:'',sid:'',lid:''};
+ if(k==='exp'){v.cat=$('r_c').value;v.card=$('r_k').value}
+ if(k==='card'){v.card=$('r_kc').value;if(!v.card)return alert('카드를 고르세요 (신용카드만 보여요)')}
+ if(k==='sav'){v.sid=$('r_s').value;if(!v.sid)return alert('저축 항목을 먼저 만들어 주세요 (자산 → 저축)')}
+ if(k==='loan'){v.lid=$('r_l').value;if(!v.lid)return alert('대출 항목을 먼저 만들어 주세요 (자산 → 대출)')}
+ const o=S.recurring.find(x=>x.id===id);if(o)Object.assign(o,v);else S.recurring.push({id:uid(),from:ymOf(today()),...v});done();
+}
+function openConfirmRec(rid,ym){
+ const r=S.recurring.find(x=>x.id===rid);if(!r)return;
+ modal(`<h1>${esc(r.name)} 확인</h1><div class="sub" style="margin-top:4px">${ymLabel(ym)} · ${esc(REC_KIND[r.kind]||'지출')} · 예정 ${won(r.amount)}</div>
+ ${fld('실제로 나간 금액',num('cr_a',r.amount))}${fld('날짜',dat('cr_d',recDate(r,ym)))}
+ <div class="sub" style="margin-top:6px">${r.kind==='card'?'지출로 넣지 않고 \'결제 확인됨\'으로 표시해요.':r.kind==='sav'?'저축 납입 기록으로 넣어요.':r.kind==='loan'?'대출 상환 기록으로 넣어요. 이자는 상환 기록에서 고칠 수 있어요.':'고정 지출로 넣어요.'}</div>
+ <div class="row" style="margin-top:18px"><button class="btn grow" onclick="doConfirmRec('${rid}','${ym}')">확인됨으로 바꾸기</button><button class="btn ghost" onclick="closeM();openRec('${rid}')">설정 고치기</button><button class="btn ghost" onclick="closeM()">닫기</button></div>`);
+}
+function doConfirmRec(rid,ym){const a=+$('cr_a').value;if(!(a>0))return alert('금액을 입력하세요');confirmRec(rid,ym,a,$('cr_d').value);done()}
+function openCardPaid(id){
+ const c=S.cardpaid.find(x=>x.id===id);if(!c)return;
+ modal(`<h1>${esc(cardName(c.card))} 카드 대금</h1><div class="sub" style="margin-top:4px">결제 확인됨 · ${c.date}</div>${fld('결제된 금액',num('cp_a',c.amount))}
+ <div class="sub" style="margin-top:6px">${c.expected!=null?'가계부로 계산한 금액 '+won(c.expected)+' · 차이 '+won(c.amount-c.expected)+'<br>차이가 나면 빠진 카드 내역이 있거나 금액이 다르게 들어간 거예요.':''}</div>
+ <div class="row" style="margin-top:18px"><button class="btn grow" onclick="const a=+$('cp_a').value;if(a>0){S.cardpaid.find(x=>x.id==='${id}').amount=a;done()}">저장</button><button class="btn del" onclick="if(confirm('확인을 취소하고 다시 예정으로 돌릴까요?'))rm('cardpaid','${id}')">예정으로 되돌리기</button><button class="btn ghost" onclick="closeM()">닫기</button></div>`);
+}
 
 function clearTx(){
  const n=S.tx.length;
@@ -581,29 +685,244 @@ function exportData(){const a=document.createElement('a');a.href=URL.createObjec
 function importData(f){if(!f)return;const r=new FileReader();r.onload=()=>{try{const d=JSON.parse(r.result);if(!d.tx||!d.categories)throw 0;if(!confirm('현재 데이터를 덮어쓸까요?'))return;S=Object.assign(clone(DEF),d);save();render()}catch(e){alert('올바른 백업 파일이 아니에요')}};r.readAsText(f)}
 
 
+// ---- 예전에 잘못 들어간 통장 이동 찾기 ----
+const dayGap=(a,b)=>Math.abs((new Date(a+'T00:00:00')-new Date(b+'T00:00:00'))/864e5);
+const instantExp=t=>t.type==='exp'&&(t.months||1)===1&&!deferredTx(t);
+function findMoveCands(){
+ const out=[],used=new Set();
+ const exps=S.tx.filter(t=>instantExp(t)&&!t.nm&&t.account),incs=S.tx.filter(t=>t.type==='inc'&&!t.nm&&t.account);
+ // 1) 같은 금액 출금·입금이 하루 안에, 서로 다른 내 통장에서 → 짝
+ exps.forEach(e=>{const i=incs.find(i=>!used.has(i.id)&&i.amount===e.amount&&i.account!==e.account&&dayGap(i.date,e.date)<=1);if(i){used.add(i.id);used.add(e.id);out.push({e,i})}});
+ // 2) 메모에 내 통장 이름이나 '이체·송금·내 통장'이 들어간 것 (짝 없음 → 상대 통장을 골라야 함)
+ const names=S.accounts.map(a=>a.name).filter(n=>n&&n.length>=2);
+ [...exps,...incs].forEach(t=>{if(used.has(t.id))return;const m=t.memo||'';if(/이체|송금|내\s*통장|내\s*계좌|계좌\s*이동/.test(m)||names.some(n=>m.includes(n)&&n!==accName(t.account)))out.push({one:t})});
+ return out;
+}
+function openMoveFinder(){
+ const C=findMoveCands();
+ const row=t=>`<div class="diff">${t.date} · ${t.type==='exp'?'지출':'수입'} ${won(t.amount)} · ${esc(accName(t.account))}${t.memo?' · '+esc(t.memo):''}</div>`;
+ modal(`<h1>통장 이동 찾기</h1><div class="sub" style="margin-top:4px">지출·수입으로 들어갔지만 사실은 내 통장끼리 옮긴 것 같은 내역이에요. 하나씩 보고 고르세요. 바꾸면 지출·수입 합계에서 빠져요.</div>
+ ${C.length?C.map((c,k)=>`<div class="ib">${c.e?`${row(c.e)}${row(c.i)}<div class="row" style="margin-top:6px"><button class="btn sm" onclick="convPair('${c.e.id}','${c.i.id}')">통장 이동으로 바꾸기</button><button class="btn ghost sm" onclick="notMove(['${c.e.id}','${c.i.id}'])">아니에요</button></div>`
+  :`${row(c.one)}<div class="row" style="margin-top:6px"><select id="mf_${k}" style="flex:1">${opts(S.accounts.filter(a=>a.id!==c.one.account),'',(c.one.type==='exp'?'받은':'보낸')+' 통장 고르기')}</select></div><div class="row" style="margin-top:6px"><button class="btn sm" onclick="convOne('${c.one.id}',$('mf_${k}').value)">통장 이동으로 바꾸기</button><button class="btn ghost sm" onclick="notMove(['${c.one.id}'])">아니에요</button></div>`}</div>`).join(''):'<div class="empty">찾은 것이 없어요</div>'}
+ <div class="row" style="margin-top:12px"><button class="btn ghost grow" onclick="closeM()">닫기</button></div>`);
+}
+function toMove(t,from,to,memo){Object.keys(t).forEach(k=>{if(k!=='id'&&k!=='date'&&k!=='amount')delete t[k]});Object.assign(t,{type:'move',account:from,to,memo:memo||''})}
+function convPair(eid,iid){const e=S.tx.find(x=>x.id===eid),i=S.tx.find(x=>x.id===iid);if(!e||!i)return;toMove(e,e.account,i.account,e.memo||i.memo);S.tx=S.tx.filter(x=>x.id!==iid);save();render();openMoveFinder()}
+function convOne(id,other){const t=S.tx.find(x=>x.id===id);if(!t)return;if(!other)return alert('상대 통장을 고르세요');if(t.type==='exp')toMove(t,t.account,other,t.memo);else toMove(t,other,t.account,t.memo);save();render();openMoveFinder()}
+function notMove(ids){ids.forEach(id=>{const t=S.tx.find(x=>x.id===id);if(t)t.nm=true});save();openMoveFinder()}
+
+// ---- 분류 규칙: 가게·상품 이름에 이 말이 있으면 이 카테고리 (대기함에서 고르면 저절로 배움) ----
+function rulesBody(){
+ return S.rules.length?S.rules.map(r=>`<div class="item" onclick="openRule('${r.id}')"><div class="ico">${ic(cat(r.cat).icon)}</div><div class="grow">${esc(r.kw)}<div class="sub">→ ${esc(cat(r.cat).name)}${r.auto?' · 배운 규칙':''}</div></div></div>`).join(''):'<div class="empty">대기함에서 카테고리를 고르면 저절로 쌓여요.<br>직접 추가해도 돼요 (예: 스타벅스 → 식비)</div>';
+}
+function openRule(id){
+ const r=S.rules.find(x=>x.id===id)||{kw:'',cat:''};
+ modal(`<h1>${id?'규칙 수정':'규칙 추가'}</h1>${fld('가게·상품 이름에 들어 있는 말',txt('ru_k',r.kw,'예: 스타벅스'))}${fld('카테고리',`<select id="ru_c">${opts(S.categories,r.cat,'',c=>(c.type==='inc'?'[수입] ':'')+c.name)}</select>`)}${foot(id,`saveRule('${id||''}')`,`rm('rules','${id}')`)}`);
+}
+function saveRule(id){const k=$('ru_k').value.trim();if(!k)return;upsert('rules',id,{kw:k,cat:$('ru_c').value,auto:false});done()}
+const normTxt=s=>String(s||'').replace(/\s+/g,'').toLowerCase();
+function ruleFor(...texts){const T=normTxt(texts.join(' '));let best=null;S.rules.forEach(r=>{const k=normTxt(r.kw);if(k&&T.includes(k)&&(!best||k.length>normTxt(best.kw).length))best=r});return best}
+function learnRule(kw,catId){
+ kw=String(kw||'').trim();if(!kw||!catId||kw.length<2||PAYS.some(p=>normTxt(kw).includes(normTxt(p))))return;  // 간편결제 이름은 배우지 않음
+ const r=S.rules.find(x=>normTxt(x.kw)===normTxt(kw));if(r){r.cat=catId}else S.rules.push({id:uid(),kw,cat:catId,auto:true});
+}
+
+// ---- 알림 대기함 (휴대폰 알림 → 선생님 구글 Apps Script → 여기서 확인 후 넣기) ----
+// 받는 곳 주소와 열쇠는 이 기기(브라우저)에만 저장. 드라이브 파일·코드에는 넣지 않음
+const INBOX_KEY='gagyebu.inbox';
+let IB={url:'',key:''};try{Object.assign(IB,JSON.parse(localStorage.getItem(INBOX_KEY))||{})}catch(e){}
+const IB_OK_URL=/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]{20,}\/exec$/;
+let inbox={items:[],loaded:false,err:'',busy:false};
+const PAYS=['네이버페이','naverpay','npay','카카오페이','kakaopay','토스페이','tosspay','페이코','payco','스마일페이','쿠페이','쿠팡페이','ssgpay','삼성페이','애플페이','페이팔','paypal','엘페이','l.pay','11pay'];
+const isPay=s=>{const t=normTxt(s);return PAYS.some(p=>t.includes(normTxt(p)))};
+async function ibCall(body){
+ if(!IB_OK_URL.test(IB.url))throw new Error('받는 곳 주소가 올바르지 않아요 (https://script.google.com/macros/s/…/exec)');
+ if(!IB.key||IB.key.length<32)throw new Error('열쇠가 없거나 너무 짧아요');
+ // 열쇠는 주소(URL)에 붙이지 않고 본문에만 넣음
+ const r=await fetch(IB.url,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({...body,key:IB.key}),redirect:'follow',credentials:'omit',cache:'no-store'});
+ if(!r.ok)throw new Error('받는 곳 오류 '+r.status);
+ const j=await r.json();if(!j.ok)throw new Error(j.error==='key'?'열쇠가 맞지 않아요':'받는 곳 오류: '+(j.error||'알 수 없음'));
+ return j;
+}
+async function ibLoad(){
+ if(!IB.url||!IB.key)return;
+ inbox.busy=true;inbox.err='';
+ try{const j=await ibCall({action:'list'});inbox.items=(j.items||[]).filter(x=>x&&x.id);inbox.loaded=true}catch(e){inbox.err=e.message}
+ inbox.busy=false;if(tab==='home'||tab==='list')render();if($('ibWrap'))renderInbox();
+}
+function inboxBanner(){
+ if(!IB.url||!IB.key)return '';
+ const n=inbox.items.length;
+ if(inbox.err)return `<div class="alert over" onclick="ibLoad()">${ic('warn',15,'in')} 알림 대기함: ${esc(inbox.err)} (눌러서 다시)</div>`;
+ return n?`<div class="alert" onclick="openInbox()">${ic('alert',15,'in')} 알림 대기함에 <b>${n}건</b>이 있어요. 눌러서 확인하고 넣기</div>`:'';
+}
+function inboxSec(){
+ const on=IB.url&&IB.key;
+ return `<details class="card" data-k="inbox" ${secOpen('inbox',false)?'open':''} ontoggle="toggleSec(this.dataset.k,this.open)"><summary><span>${ic('alert',18,'in')} 알림 자동 입력 (대기함)</span></summary>
+ <div class="sub">휴대폰 카드·은행·쇼핑 앱 알림이 선생님 구글 계정의 대기함으로 가고, 여기서 확인한 뒤 넣어요. 주소와 열쇠는 <b>이 기기에만</b> 저장되고 드라이브 파일에는 들어가지 않아요.</div>
+ <label>받는 곳 주소 (Apps Script 웹 앱 주소)</label><input id="ib_u" value="${esc(IB.url)}" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off">
+ <label>앱용 열쇠 (APP_KEY)</label><input id="ib_k" type="password" value="${esc(IB.key)}" placeholder="${on?'저장됨':'설명서대로 만든 긴 열쇠'}" autocomplete="off">
+ <div class="row" style="margin-top:10px"><button class="btn" onclick="ibSave()">저장하고 시험</button>${on?`<button class="btn ghost" onclick="openInbox()">대기함 열기</button><button class="btn del" onclick="ibForget()">이 기기에서 지우기</button>`:''}</div>
+ <div class="sub" id="ibMsg" style="margin-top:6px"></div></details>`;
+}
+async function ibSave(){
+ const u=$('ib_u').value.trim(),k=$('ib_k').value.trim();
+ if(!IB_OK_URL.test(u))return alert('주소는 https://script.google.com/macros/s/…/exec 모양이어야 해요');
+ if(k.length<32)return alert('열쇠는 32자 이상이어야 해요');
+ IB={url:u,key:k};localStorage.setItem(INBOX_KEY,JSON.stringify(IB));
+ $('ibMsg').textContent='시험 중…';
+ try{const j=await ibCall({action:'ping'});$('ibMsg').textContent='연결됐어요. 대기함 '+(j.pending||0)+'건';ibLoad()}catch(e){$('ibMsg').textContent='연결 실패: '+e.message}
+}
+function ibForget(){if(!confirm('이 기기에서 받는 곳 주소와 열쇠를 지울까요?'))return;IB={url:'',key:''};localStorage.removeItem(INBOX_KEY);inbox={items:[],loaded:false,err:'',busy:false};render()}
+
+// 알림 이름(별명)으로 내 카드·통장 찾기
+const aliasHit=(o,text)=>{const T=normTxt(text);return String(o.alias||'').split(',').map(normTxt).filter(Boolean).some(a=>T.includes(a))};
+const findCard=text=>S.cards.find(c=>aliasHit(c,text))||S.cards.find(c=>c.name&&c.name.length>=2&&normTxt(text).includes(normTxt(c.name)));
+const findAcc=text=>S.accounts.find(a=>aliasHit(a,text))||S.accounts.find(a=>a.name&&a.name.length>=2&&normTxt(text).includes(normTxt(a.name)));
+const atDate=ms=>{const d=new Date(ms);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
+const MIN=60000;
+// 대기함 알림들을 묶어서 '제안'으로 만듦. 알림 해석 결과(p)는 Apps Script가 붙여 줌
+function buildSugs(items){
+ const L=items.map(x=>({...x,p:x.p||{},at:+x.at||Date.now(),raw:((x.title||'')+' '+(x.text||'')).trim()})).sort((a,b)=>a.at-b.at);
+ const done=new Set(),out=[],imported=new Set(S.tx.map(t=>t.nid).concat(S.deposits.map(d=>d.nid),S.repays.map(r=>r.nid),S.cardpaid.map(c=>c.nid)).filter(Boolean));
+ const take=(x,s)=>{x.forEach(i=>done.add(i.id));out.push({ids:x.map(i=>i.id),items:x,...s})};
+ L.forEach(x=>{if(imported.has(x.id))take([x],{act:'skip',why:'이미 넣은 알림'})});
+ const free=k=>L.filter(x=>!done.has(x.id)&&x.p.kind===k);
+ // 승인 취소: 같은 금액 승인 알림과 짝 → 둘 다 넣지 않음. 짝이 없으면 이미 넣은 지출을 찾아 지우기 제안
+ free('cancel').forEach(c=>{
+  const a=L.filter(x=>!done.has(x.id)&&x.p.kind==='card'&&x.p.amount===c.p.amount&&x.at<=c.at&&c.at-x.at<45*864e5).pop();
+  if(a)return take([a,c],{act:'skip',why:'승인 후 취소됨 (넣지 않음)'});
+  const t=S.tx.filter(t=>t.type==='exp'&&t.amount===c.p.amount&&dayGap(t.date,atDate(c.at))<=45).sort((p,q)=>q.date.localeCompare(p.date))[0];
+  take([c],t?{act:'cancel',tid:t.id,why:'승인 취소 · 이미 넣은 지출을 지울까요?'}:{act:'skip',why:'승인 취소 (짝이 되는 지출 없음)'});
+ });
+ // 쇼핑 앱 알림(상품 이름) → 같은 금액, 20분 안의 카드·출금 알림에 붙임
+ const shops=free('shop');
+ // 체크카드 두 번 잡힘: 카드 알림과 같은 금액 출금 알림이 5분 안 → 출금 쪽은 버림
+ free('card').forEach(c=>{const k=findCard(c.raw);const b=L.find(x=>!done.has(x.id)&&x.p.kind==='out'&&x.p.amount===c.p.amount&&Math.abs(x.at-c.at)<=5*MIN);if(b&&(!k||k.kind!=='신용'))take([b],{act:'skip',why:'체크카드 중복 (카드 알림만 넣어요)'})});
+ // 통장 이동: 출금·입금 같은 금액 10분 안, 둘 다 내 통장
+ free('out').forEach(o=>{const fa=findAcc(o.raw);if(!fa)return;const i=L.find(x=>!done.has(x.id)&&x.p.kind==='in'&&x.p.amount===o.p.amount&&Math.abs(x.at-o.at)<=10*MIN&&findAcc(x.raw)&&findAcc(x.raw).id!==fa.id);if(i)take([o,i],{act:'move',amount:o.p.amount,date:atDate(o.at),from:fa.id,to:findAcc(i.raw).id,memo:''})});
+ // 정기 지출 확인 (이름·키워드가 알림에 있고 날짜가 ±5일)
+ ['card','out'].forEach(k=>free(k).forEach(x=>{
+  const d=atDate(x.at),ym=ymOf(d),T=normTxt(x.raw+' '+(x.p.merchant||''));
+  const r=S.recurring.find(r=>{const kw=normTxt(r.kw||r.name);return kw&&T.includes(kw)&&!recDone(r,ym)&&Math.abs(+d.slice(8)-Math.min(+r.day,daysIn(ym)))<=5});
+  if(r)take([x],{act:'rec',rid:r.id,ym,amount:x.p.amount,date:d,expected:r.amount});
+ }));
+ // 나머지: 지출 · 수입
+ L.filter(x=>!done.has(x.id)).forEach(x=>{
+  const p=x.p,d=atDate(x.at);
+  if(!(p.amount>0)||!['card','out','in','shop'].includes(p.kind))return take([x],{act:'skip',why:'금액을 못 읽은 알림 · 직접 넣어 주세요',manual:true});
+  if(p.kind==='shop')return; // 짝 찾기는 아래에서
+  const k=p.kind==='card'?findCard(x.raw):null,a=p.kind==='card'?(k&&k.account)||'':findAcc(x.raw)&&findAcc(x.raw).id||'';
+  const sh=shops.find(s=>!done.has(s.id)&&s.p.amount===p.amount&&Math.abs(s.at-x.at)<=20*MIN);
+  const product=sh?(sh.p.product||sh.p.merchant||''):'',merchant=p.merchant||'';
+  const rule=ruleFor(product,merchant);
+  const ty=p.kind==='in'?'inc':'exp';
+  const needMemo=ty==='exp'&&!product&&(isPay(merchant)||!merchant);
+  take(sh?[x,sh]:[x],{act:ty,amount:p.amount,date:d,card:k?k.id:(ty==='exp'?(S.cards.find(c=>c.kind==='계좌이체')||{}).id||'':''),account:a,cat:rule&&S.categories.some(c=>c.id===rule.cat&&c.type===ty)?rule.cat:'',memo:product||merchant,merchant,needMemo,ruled:!!rule});
+ });
+ // 짝이 되는 카드 알림이 없는 쇼핑·간편결제 알림(예: 페이 머니·포인트로 낸 것) → 상품 이름을 메모로 한 지출 제안
+ L.filter(x=>!done.has(x.id)&&x.p.kind==='shop').forEach(x=>{
+  if(!(x.p.amount>0))return take([x],{act:'skip',why:'쇼핑 앱 알림 (금액 없음)',manual:true});
+  const product=x.p.product||'',rule=ruleFor(product,x.p.merchant);
+  take([x],{act:'exp',amount:x.p.amount,date:atDate(x.at),card:'',account:'',cat:rule&&S.categories.some(c=>c.id===rule.cat&&c.type==='exp')?rule.cat:'',memo:product||x.p.merchant||'',merchant:x.p.merchant||'',needMemo:!product,ruled:!!rule,why:'카드 알림 없이 온 쇼핑 알림'});
+ });
+ return out.sort((a,b)=>a.items[0].at-b.items[0].at);
+}
+let SUGS=[];
+function openInbox(){modal(`<div class="row sp"><h1>알림 대기함</h1><button class="btn ghost sm" onclick="ibLoad()">새로 고침</button></div><div class="sub" style="margin-top:4px">하나씩 보고 '넣기'를 누르세요. 고르지 않은 것은 그대로 남아요.</div><div id="ibWrap"></div><div class="row" style="margin-top:12px"><button class="btn ghost grow" onclick="closeM();render()">닫기</button></div>`);renderInbox();if(!inbox.loaded)ibLoad()}
+const recentMemos=()=>{const m=[];[...S.tx].filter(t=>t.type==='exp'&&t.memo&&!t.needMemo&&!t.rid&&t.kind!=='고정'&&!isPay(t.memo)).sort((a,b)=>b.date.localeCompare(a.date)).forEach(t=>{if(!m.includes(t.memo)&&m.length<8)m.push(t.memo)});return m};
+function renderInbox(keep){
+ const w=$('ibWrap');if(!w)return;
+ if(inbox.busy&&!inbox.loaded){w.innerHTML='<div class="empty">불러오는 중…</div>';return}
+ if(inbox.err){w.innerHTML=`<div class="alert over">${esc(inbox.err)}</div>`;return}
+ if(!keep)SUGS=buildSugs(inbox.items);
+ if(!SUGS.length){w.innerHTML='<div class="empty">대기함이 비어 있어요</div>';return}
+ const rm=recentMemos();
+ w.innerHTML=SUGS.map((s,k)=>{
+  const raw=`<div class="raw">${s.items.map(i=>esc(i.raw)).join('\n')}</div>`;
+  const tm=`<div class="sub">${s.items.map(i=>new Date(i.at).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})).join(' · ')}</div>`;
+  if(s.act==='skip')return `<div class="ib">${tm}${raw}<div class="row sp" style="margin-top:6px"><span class="sub">${esc(s.why)}</span><button class="btn ghost sm" onclick="ibDone(${k})">${s.manual?'지우기':'확인'}</button></div></div>`;
+  if(s.act==='cancel'){const t=S.tx.find(x=>x.id===s.tid);return `<div class="ib">${tm}${raw}<div class="diff">${t?t.date+' · '+won(t.amount)+' · '+esc(t.memo||cat(t.cat).name):''}</div><div class="row sp" style="margin-top:6px"><span class="sub">${esc(s.why)}</span></div><div class="row" style="margin-top:6px"><button class="btn sm del" onclick="ibCancel(${k})">그 지출 지우기</button><button class="btn ghost sm" onclick="ibDone(${k})">그냥 두기</button></div></div>`}
+  if(s.act==='move')return `<div class="ib">${tm}${raw}<div style="margin-top:6px"><span class="tag">통장 이동</span> ${won(s.amount)} · ${esc(accName(s.from))} → ${esc(accName(s.to))}</div><div class="row" style="margin-top:6px"><button class="btn sm" onclick="ibMove(${k})">통장 이동으로 넣기</button><button class="btn ghost sm" onclick="ibDone(${k})">넣지 않기</button></div></div>`;
+  if(s.act==='rec'){const r=S.recurring.find(x=>x.id===s.rid)||{};return `<div class="ib">${tm}${raw}<div style="margin-top:6px"><span class="tag pl">정기 지출</span> ${esc(r.name)} · ${REC_KIND[r.kind]||''}</div><div class="sub">예정 ${won(s.expected)} → 알림 ${won(s.amount)}${s.amount!==s.expected?' <b class="exp">(금액이 달라요 · 알림 금액으로 넣어요)</b>':''}</div><div class="row" style="margin-top:6px"><button class="btn sm" onclick="ibRec(${k})">확인됨으로 넣기</button><button class="btn ghost sm" onclick="ibAsTx(${k})">일반 지출로</button></div></div>`}
+  const cats=S.categories.filter(c=>c.type===s.act);
+  return `<div class="ib">${tm}${raw}
+  <div class="grid2"><div>${fld('금액',num('ib_a'+k,s.amount))}</div><div>${fld('날짜',dat('ib_d'+k,s.date))}</div></div>
+  <div class="grid2"><div>${fld('카테고리'+(s.ruled?' (규칙)':''),`<select id="ib_c${k}">${opts(cats,s.cat,'골라 주세요')}</select>`)}</div><div>${s.act==='exp'?fld('카드(결제수단)',`<select id="ib_k${k}">${opts(S.cards,s.card,'모름')}</select>`):fld('통장',accSel('ib_acc'+k,s.account))}</div></div>
+  ${s.act==='exp'?fld('통장',accSel('ib_acc'+k,s.account)):''}
+  ${fld(s.needMemo?'<b style="color:#a8741a">무엇을 샀나요?</b>'+(s.merchant?' ('+esc(s.merchant)+')':''):'메모',txt('ib_m'+k,s.needMemo?'':s.memo,s.needMemo?'예: 휴지, 운동화':''))}
+  ${s.needMemo&&rm.length?`<div class="memo-btns">${rm.map(m=>`<button onclick="$('ib_m${k}').value=this.textContent">${esc(m)}</button>`).join('')}</div>`:''}
+  <div class="row" style="margin-top:8px"><button class="btn sm grow" onclick="ibTx(${k})">넣기</button>${s.needMemo?`<button class="btn ghost sm" onclick="ibTx(${k},true)">나중에 적기</button>`:''}<button class="btn ghost sm" onclick="ibDone(${k})">넣지 않기</button></div></div>`;
+ }).join('');
+}
+// 처리한 알림은 받는 곳에 '처리됨'으로 알림 (실패해도 nid로 다시 들어가지 않음)
+async function ibMark(ids){inbox.items=inbox.items.filter(x=>!ids.includes(x.id));try{await ibCall({action:'done',ids})}catch(e){inbox.err='처리 표시 실패: '+e.message}}
+function ibFinish(k){const s=SUGS[k];save();ibMark(s.ids);renderInbox();render()}
+function ibDone(k){ibFinish(k)}
+function ibTx(k,later){
+ const s=SUGS[k],a=+$('ib_a'+k).value,c=$('ib_c'+k).value,m=$('ib_m'+k).value.trim();
+ if(!(a>0))return alert('금액을 입력하세요');if(!c)return alert('카테고리를 골라 주세요');
+ if(s.needMemo&&!m&&!later)return alert("무엇을 샀는지 적거나 '나중에 적기'를 누르세요");
+ const t={id:uid(),date:$('ib_d'+k).value||s.date,type:s.act,kind:s.act==='exp'?'변동':'',amount:a,months:1,paidBefore:0,cat:c,card:s.act==='exp'?$('ib_k'+k).value:'',account:$('ib_acc'+k).value,memo:m||s.memo||'',nid:s.ids[0]};
+ if(s.act==='exp'&&s.needMemo&&!m)t.needMemo=true;
+ S.tx.push(t);
+ learnRule(m&&!s.needMemo?m:(s.merchant&&!isPay(s.merchant)?s.merchant:m),c);
+ ibFinish(k);
+}
+function ibMove(k){const s=SUGS[k];S.tx.push({id:uid(),date:s.date,type:'move',amount:s.amount,account:s.from,to:s.to,memo:s.memo||'',nid:s.ids[0]});ibFinish(k)}
+function ibRec(k){const s=SUGS[k];confirmRec(s.rid,s.ym,s.amount,s.date,{nid:s.ids[0]});ibFinish(k)}
+function ibAsTx(k){const s=SUGS[k],x=s.items[0],c=findCard(x.raw);SUGS[k]={ids:s.ids,items:s.items,act:'exp',amount:s.amount,date:s.date,card:c?c.id:'',account:c?c.account||'':(findAcc(x.raw)||{}).id||'',cat:'',memo:x.p.merchant||'',merchant:x.p.merchant||'',needMemo:false};renderInbox(true)}
+function ibCancel(k){const s=SUGS[k];if(!confirm('이미 넣은 지출을 지울까요?'))return;S.tx=S.tx.filter(t=>t.id!==s.tid);ibFinish(k)}
+
 // ---- 구글 드라이브 연동 (내 드라이브 > 가계부 폴더, 연도별 파일) ----
-const SYNC_KEY='gagyebu.sync';
+const SYNC_KEY='gagyebu.sync',BASE_KEY='gagyebu.base';
 let SY={clientId:'',enabled:false,folderId:'',files:{},dirty:false,last:0,status:'local',err:''};
 try{Object.assign(SY,JSON.parse(localStorage.getItem(SYNC_KEY))||{})}catch(e){}
 SY.status=SY.enabled?'wait':'local';
+// 마지막으로 드라이브와 맞춘 상태(항목별 지문). 두 기기에서 고친 것을 합칠 때 '누가 바꿨나/지웠나'를 알아내는 기준
+let BASE=null;try{BASE=JSON.parse(localStorage.getItem(BASE_KEY))}catch(e){}
 const persistSY=()=>localStorage.setItem(SYNC_KEY,JSON.stringify({clientId:SY.clientId,enabled:SY.enabled,folderId:SY.folderId,files:SY.files,dirty:SY.dirty,last:SY.last}));
+const persistBase=()=>{try{BASE?localStorage.setItem(BASE_KEY,JSON.stringify(BASE)):localStorage.removeItem(BASE_KEY)}catch(e){}};
 const hash=s=>{let x=5381;for(let i=0;i<s.length;i++)x=((x<<5)+x+s.charCodeAt(i))|0;return x};
-const COMMON=['categories','accounts','cards','recurring','savings','loans','invests'];
+const hj=o=>hash(JSON.stringify(o));
+const COMMON=['categories','accounts','cards','recurring','savings','loans','invests','rules'];
+const YEARLY=['tx','deposits','repays','cardpaid'];
 const FOLDER='가계부',SETFILE='가계부_설정.json',yearFile=y=>'가계부_'+y+'.json';
-function splitData(){
- const files={},c={};COMMON.forEach(k=>c[k]=S[k]);files[SETFILE]=c;
- const ys={},yr=d=>(d||'').slice(0,4),get=y=>ys[y]=ys[y]||{year:+y,tx:[],deposits:[],repays:[],plan:{}};
+const isYearFile=n=>/^가계부_\d{4}\.json$/.test(n),isOurFile=n=>n===SETFILE||isYearFile(n);
+function splitData(D){
+ D=D||S;const files={},c={};COMMON.forEach(k=>c[k]=D[k]||[]);files[SETFILE]=c;
+ const ys={},yr=d=>(d||'').slice(0,4),get=y=>ys[y]=ys[y]||{year:+y,tx:[],deposits:[],repays:[],cardpaid:[],plan:{}};
  Object.keys(SY.files).forEach(n=>{const m=n.match(/^가계부_(\d{4})\.json$/);if(m)get(m[1])});
- S.tx.forEach(t=>get(yr(t.date)).tx.push(t));S.deposits.forEach(d=>get(yr(d.date)).deposits.push(d));S.repays.forEach(r=>get(yr(r.date)).repays.push(r));
- Object.keys(S.plan).forEach(k=>get(k.slice(0,4)).plan[k]=S.plan[k]);
+ YEARLY.forEach(k=>(D[k]||[]).forEach(x=>get(yr(x.date)||String(new Date().getFullYear()))[k].push(x)));
+ Object.keys(D.plan||{}).forEach(k=>get(k.slice(0,4)).plan[k]=D.plan[k]);
  Object.keys(ys).forEach(y=>files[yearFile(y)]=ys[y]);
  return files;
 }
-function mergeFiles(map){
+// 드라이브 파일들(이름→내용)을 하나의 가계부 데이터로
+function combine(map){
  const b=clone(DEF),c=map[SETFILE];if(c)COMMON.forEach(k=>{if(c[k])b[k]=c[k]});
- b.tx=[];b.deposits=[];b.repays=[];b.plan={};
- Object.keys(map).sort().forEach(n=>{if(!/^가계부_\d{4}\.json$/.test(n))return;const y=map[n];b.tx.push(...(y.tx||[]));b.deposits.push(...(y.deposits||[]));b.repays.push(...(y.repays||[]));Object.assign(b.plan,y.plan||{})});
- S=b;normalize();
+ YEARLY.forEach(k=>b[k]=[]);b.plan={};
+ Object.keys(map).sort().forEach(n=>{if(!isYearFile(n))return;const y=map[n];YEARLY.forEach(k=>b[k].push(...(y[k]||[])));Object.assign(b.plan,y.plan||{})});
+ return b;
+}
+const snap=D=>{const o={};[...COMMON,...YEARLY].forEach(k=>{o[k]={};(D[k]||[]).forEach(x=>o[k][x.id]=hj(x))});o.plan={};Object.keys(D.plan||{}).forEach(k=>o.plan[k]=hj(D.plan[k]));return o};
+// 세 갈래 합치기: base(지난번 맞춘 상태) · 이 기기 · 드라이브. 한쪽만 바꾼 것은 그쪽, 둘 다 바꾸면 preferRemote에 따라
+function mergeKeyed(bs,L,R,preferRemote){
+ const out={},keys=[...Object.keys(L),...Object.keys(R).filter(k=>!(k in L))];
+ keys.forEach(k=>{
+  const l=L[k],r=R[k],b=bs?bs[k]:undefined,hl=l!==undefined?hj(l):undefined,hr=r!==undefined?hj(r):undefined;
+  if(l!==undefined&&r!==undefined){out[k]=hl===hr?l:(b!==undefined&&hl===b)?r:(b!==undefined&&hr===b)?l:(preferRemote?r:l)}
+  else if(l!==undefined){if(b===undefined||hl!==b)out[k]=l}      // 드라이브에서 지운 것: 이 기기에서 그 뒤 고치지 않았으면 지움
+  else{if(b===undefined||hr!==b)out[k]=r}                       // 이 기기에서 지운 것: 드라이브에서 그 뒤 고치지 않았으면 지움
+ });
+ return out;
+}
+const byId=a=>{const m={};(a||[]).forEach(x=>{if(x&&x.id!=null)m[x.id]=x});return m};
+function merge3(base,L,R,preferRemote){
+ const M=clone(DEF);
+ [...COMMON,...YEARLY].forEach(k=>M[k]=Object.values(mergeKeyed(base&&base[k],byId(L[k]),byId(R[k]),preferRemote)));
+ M.plan=mergeKeyed(base&&base.plan,L.plan||{},R.plan||{},preferRemote);
+ return M;
 }
 let accessToken='',tokenExp=0;
 try{const k=JSON.parse(localStorage.getItem('gagyebu.tok')||'null');if(k&&k.exp>Date.now()+60000){accessToken=k.t;tokenExp=k.exp}}catch(e){}
@@ -624,13 +943,18 @@ async function dapi(path,opt={}){
  const t=await getToken(false);
  const r=await fetch('https://www.googleapis.com/'+path,{...opt,headers:{Authorization:'Bearer '+t,...(opt.headers||{})}});
  if(r.status===401){clearTok();throw new Error('로그인이 만료됐어요')}
- if(!r.ok)throw new Error('드라이브 오류 '+r.status);
+ if(!r.ok){const e=new Error('드라이브 오류 '+r.status);e.code=r.status;throw e}
  return r;
 }
 async function ensureFolder(){
- if(SY.folderId){try{const f=await (await dapi('drive/v3/files/'+SY.folderId+'?fields=id,trashed')).json();if(!f.trashed)return SY.folderId}catch(e){if(/로그인/.test(e.message))throw e}SY.folderId='';SY.files={}}
+ if(SY.folderId){
+  // 잠깐 끊긴 인터넷 같은 오류로 폴더·파일 기억을 지우지 않음 (지우면 같은 이름 파일이 새로 생김)
+  try{const f=await (await dapi('drive/v3/files/'+SY.folderId+'?fields=id,trashed')).json();if(!f.trashed)return SY.folderId}
+  catch(e){if(e.code!==404)throw e}
+  SY.folderId='';SY.files={};
+ }
  const q=encodeURIComponent("name='"+FOLDER+"' and mimeType='application/vnd.google-apps.folder' and trashed=false");
- const j=await (await dapi('drive/v3/files?q='+q+'&fields=files(id)')).json();
+ const j=await (await dapi('drive/v3/files?q='+q+'&fields=files(id)&orderBy=createdTime')).json();
  if(j.files.length)SY.folderId=j.files[0].id;
  else SY.folderId=(await (await dapi('drive/v3/files?fields=id',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:FOLDER,mimeType:'application/vnd.google-apps.folder'})})).json()).id;
  persistSY();return SY.folderId;
@@ -641,90 +965,174 @@ async function putFile(name,obj,id){
  const r=await dapi('upload/drive/v3/files'+(id?'/'+id:'')+'?uploadType=multipart&fields=id',{method:id?'PATCH':'POST',headers:{'Content-Type':'multipart/related; boundary='+b},body});
  return (await r.json()).id;
 }
-async function pull(){
+// 드라이브 폴더를 읽음. 같은 이름 파일이 여럿이면 dupes에 모두 담아 둠(자동으로 합치거나 지우지 않음)
+async function readRemote(){
  await ensureFolder();
- const q=encodeURIComponent("'"+SY.folderId+"' in parents and trashed=false"),j=await (await dapi('drive/v3/files?q='+q+'&fields=files(id,name)&pageSize=100')).json();
- const map={},meta={};
- for(const f of j.files){if(!/^가계부_/.test(f.name))continue;const o=await (await dapi('drive/v3/files/'+f.id+'?alt=media')).json();map[f.name]=o;meta[f.name]={id:f.id,hash:hash(JSON.stringify(o))}}
- return {map,meta,count:Object.keys(map).length};
+ const q=encodeURIComponent("'"+SY.folderId+"' in parents and trashed=false");
+ let files=[],pt='';
+ do{const j=await (await dapi('drive/v3/files?q='+q+'&fields=nextPageToken,files(id,name,modifiedTime)&pageSize=200'+(pt?'&pageToken='+pt:''))).json();files=files.concat(j.files||[]);pt=j.nextPageToken||''}while(pt);
+ const byName={};files.filter(f=>isOurFile(f.name)).forEach(f=>(byName[f.name]=byName[f.name]||[]).push(f));
+ const map={},ids={},dupes={};
+ for(const [n,arr] of Object.entries(byName)){
+  arr.sort((a,b)=>(b.modifiedTime||'').localeCompare(a.modifiedTime||''));
+  const main=(SY.files[n]&&arr.find(f=>f.id===SY.files[n].id))||arr[0];
+  const list=[];for(const f of arr)list.push({id:f.id,modifiedTime:f.modifiedTime,o:await (await dapi('drive/v3/files/'+f.id+'?alt=media')).json()});
+  map[n]=list.find(x=>x.id===main.id).o;ids[n]=main.id;
+  if(arr.length>1)dupes[n]={main:main.id,list};
+ }
+ return {map,ids,dupes};
 }
-function applyRemote(r){mergeFiles(r.map);SY.files=r.meta;SY.dirty=false;persistSY();localStorage.setItem(KEY,JSON.stringify(S))}
-let pushTimer=null,pushing=false,pushAgain=false;
+let pushTimer=null,pushing=false,pushAgain=false,DUP=null;
 function schedulePush(){
  if(!SY.enabled)return;
- SY.dirty=true;SY.status='dirty';persistSY();paint();
- clearTimeout(pushTimer);pushTimer=setTimeout(push,1500);
+ SY.dirty=true;if(SY.status!=='dupes')SY.status='dirty';persistSY();paint();
+ clearTimeout(pushTimer);pushTimer=setTimeout(()=>sync(),1500);
 }
-async function push(){
+// 한 번의 동기화: 드라이브 읽기 → 합치기 → 바뀐 파일만 쓰기. 덮어쓰기 전에 항상 최신 파일을 다시 읽음
+async function sync(opt={}){
  if(pushing){pushAgain=true;return}
  pushing=true;
  try{
-  SY.status='saving';paint();await ensureFolder();
-  const files=splitData();
-  for(const [n,o] of Object.entries(files)){const s=JSON.stringify(o),hs=hash(s),f=SY.files[n];if(f&&f.hash===hs)continue;const id=await putFile(n,o,f&&f.id);SY.files[n]={id,hash:hs}}
+  SY.status='saving';paint();
+  const R=opt.R||await readRemote();
+  if(Object.keys(R.dupes).length&&!opt.R){DUP=R;SY.status='dupes';SY.err='';pushing=false;paint();if(tab==='set')render();return}
+  const hasRemote=Object.keys(R.map).length>0,before=hj(S);
+  let M;
+  if(!hasRemote)M=clone(S);
+  else if(!BASE&&!SY.dirty&&!opt.first)M=combine(R.map);                // 예전 버전에서 넘어온 기기: 드라이브 그대로 받기
+  else M=merge3(BASE,S,combine(R.map),!!opt.preferRemote);
+  S=M;normalize();localStorage.setItem(KEY,JSON.stringify(S));
+  const written=clone(S),files=splitData(written);
+  for(const [n,o] of Object.entries(files)){
+   const hs=hj(o);
+   if(R.map[n]&&hj(R.map[n])===hs){SY.files[n]={id:R.ids[n],hash:hs};continue}
+   const id=await putFile(n,o,R.ids[n]);SY.files[n]={id,hash:hs};
+  }
+  for(const id of (opt.trash||[]))await dapi('drive/v3/files/'+id+'?fields=id',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({trashed:true})});
+  BASE=snap(written);persistBase();DUP=null;
   if(!pushAgain){SY.dirty=false;SY.status='ok';SY.last=Date.now();SY.err=''}
   persistSY();
+  if(hj(S)!==before)render();
  }catch(e){SY.status=/로그인/.test(e.message)?'needLogin':'err';SY.err=e.message}
  pushing=false;paint();
- if(pushAgain){pushAgain=false;push()}
+ if(pushAgain){pushAgain=false;sync()}
 }
-async function syncStart(){
- if(SY.dirty){await push();return}
- const r=await pull();
- if(r.count>0){applyRemote(r);SY.status='ok';SY.last=Date.now();persistSY();render()}else await push();
- paint();
-}
+const push=()=>sync(),syncStart=()=>sync();
 async function connectDrive(){
  const cid=($('sy_cid')?$('sy_cid').value:SY.clientId).trim();
  if(!cid)return alert('OAuth 클라이언트 ID를 입력하세요');
  SY.clientId=cid;
  try{
   await getToken(true);
-  SY.enabled=true;SY.folderId='';SY.files={};
-  const r=await pull();
-  if(r.count>0){
-   const local=S.tx.length||S.savings.length||S.loans.length||S.invests.length||S.recurring.length;
-   if(local&&!confirm('드라이브 "가계부" 폴더에 저장된 데이터가 있어요.\n드라이브 데이터로 바꿀까요? (이 기기에만 있는 데이터는 덮어써져요)\n\n취소하면 연결하지 않아요. 먼저 설정에서 백업을 내보내세요.')){SY.enabled=false;persistSY();paint();return}
-   applyRemote(r);SY.status='ok';SY.last=Date.now();
-  }else{SY.dirty=true;await push()}
+  SY.enabled=true;SY.folderId='';SY.files={};BASE=null;persistBase();
+  const R=await readRemote();
+  const local=S.tx.length||S.savings.length||S.loans.length||S.invests.length||S.recurring.length;
+  if(Object.keys(R.dupes).length){DUP=R;SY.status='dupes';persistSY();paint();render();return}
+  if(Object.keys(R.map).length&&local){
+   if(!confirm('드라이브 "가계부" 폴더에 저장된 데이터가 있어요.\n이 기기 데이터와 합칠까요? (같은 항목이 서로 다르면 드라이브 것을 써요)\n\n취소하면 연결하지 않아요. 먼저 관리 → 데이터 백업에서 내보내기를 해 두세요.')){SY.enabled=false;persistSY();paint();return}
+   SY.dirty=true;await sync({R,first:true,preferRemote:true});
+  }else if(Object.keys(R.map).length){S=combine(R.map);normalize();SY.dirty=false;await sync({R})}
+  else{SY.dirty=true;await sync({R})}
   persistSY();paint();render();
  }catch(e){SY.enabled=false;SY.status='local';persistSY();paint();alert(e.message)}
 }
 function disconnectDrive(){
  if(!confirm('연동을 해제할까요? 드라이브의 파일은 그대로 남고, 이 기기 데이터도 유지돼요.'))return;
  try{if(accessToken&&window.google)google.accounts.oauth2.revoke(accessToken,()=>{})}catch(e){}
- clearTok();SY.enabled=false;SY.status='local';persistSY();paint();render();
+ clearTok();SY.enabled=false;SY.status='local';BASE=null;persistBase();persistSY();paint();render();
 }
-async function syncNow(){try{await getToken(true);SY.dirty=true;await push();if(SY.status==='ok'){const r=await pull();applyRemote(r);SY.status='ok';render()}}catch(e){SY.status='err';SY.err=e.message}paint()}
+async function syncNow(){try{await getToken(true);await sync()}catch(e){SY.status='err';SY.err=e.message}paint()}
+
+// ---- 같은 이름 파일이 여럿일 때: 차이를 보여 주고 선생님이 고른 대로 합침 ----
+const DESC={tx:'내역',deposits:'저축 납입',repays:'대출 상환',cardpaid:'카드 대금 확인',categories:'카테고리',accounts:'통장',cards:'카드',recurring:'정기 지출',savings:'저축',loans:'대출',invests:'투자',rules:'분류 규칙',plan:'예산'};
+function descItem(k,x){
+ if(!x)return '';
+ if(k==='tx')return `${x.date} · ${x.type==='inc'?'수입':x.type==='move'?'통장 이동':'지출'} ${won(x.amount)}${x.memo?' · '+esc(x.memo):''}`;
+ if(k==='plan')return '예산 · 쓸 금액 '+won(x.monthly||0)+' · 수입 '+won(x.income||0);
+ if(x.date)return `${x.date} · ${won(x.amount||0)}`;
+ return esc(x.name||x.kw||x.id);
+}
+function dupAnalysis(R){
+ const out=[];
+ Object.entries(R.dupes).forEach(([n,d])=>{
+  const keys=n===SETFILE?COMMON:[...YEARLY,'plan'];
+  keys.forEach(k=>{
+   const maps=d.list.map(f=>k==='plan'?(f.o.plan||{}):byId(f.o[k]));
+   const ids=[...new Set(maps.flatMap(m=>Object.keys(m)))];
+   ids.forEach(id=>{
+    const vs=maps.map(m=>m[id]),has=vs.filter(v=>v!==undefined),hs=[...new Set(has.map(hj))];
+    if(has.length<vs.length)out.push({n,k,id,type:'some',vs});
+    else if(hs.length>1)out.push({n,k,id,type:'diff',vs});
+   });
+  });
+ });
+ return out;
+}
+let DUPA=[];
+function openDupes(){
+ if(!DUP)return alert('지금은 같은 이름 파일이 없어요');
+ DUPA=dupAnalysis(DUP);
+ const dt=t=>t?new Date(t).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'';
+ const head=Object.entries(DUP.dupes).map(([n,d])=>`<div class="diff"><b>${esc(n)}</b> · ${d.list.length}개<br>${d.list.map((f,i)=>`파일 ${i+1}: 고친 때 ${dt(f.modifiedTime)} · 내역 ${(f.o.tx||[]).length}건`).join('<br>')}</div>`).join('');
+ modal(`<h1>같은 이름 파일 합치기</h1><div class="sub" style="margin-top:4px">드라이브 가계부 폴더에 같은 이름 파일이 여러 개 있어서 저장을 멈췄어요. 아래를 보고 고른 뒤 '합쳐서 저장'을 누르면 하나로 합치고, 나머지는 드라이브 휴지통으로 옮겨요(30일 안에 되살릴 수 있어요).</div>
+ ${head}
+ ${DUPA.length?DUPA.map((a,i)=>a.type==='some'?`<div class="ib"><div class="sub">${DESC[a.k]} · 한쪽 파일에만 있음 (${a.vs.map((v,j)=>v!==undefined?'파일 '+(j+1):'').filter(Boolean).join(', ')})</div><div class="diff">${descItem(a.k,a.vs.find(v=>v!==undefined))}</div><label class="chk"><input type="checkbox" id="dp_${i}" checked> 남기기</label></div>`
+  :`<div class="ib"><div class="sub">${DESC[a.k]} · 파일마다 내용이 달라요. 남길 것을 고르세요</div>${a.vs.map((v,j)=>`<label class="chk"><input type="radio" name="dp_${i}" value="${j}" ${j===0?'checked':''}> 파일 ${j+1}: ${descItem(a.k,v)}</label>`).join('')}</div>`).join(''):'<div class="empty">내용 차이는 없어요. 그대로 합치면 돼요.</div>'}
+ <div class="row" style="margin-top:14px"><button class="btn grow" onclick="resolveDupes()">합쳐서 저장</button><button class="btn ghost" onclick="exportData()">먼저 백업 내려받기</button><button class="btn ghost" onclick="closeM()">닫기</button></div>`);
+}
+async function resolveDupes(){
+ if(!DUP)return;
+ const R={map:{},ids:{},dupes:{}},trash=[],drop=[];
+ Object.keys(DUP.map).forEach(n=>{R.map[n]=DUP.map[n];R.ids[n]=DUP.ids[n]});
+ Object.entries(DUP.dupes).forEach(([n,d])=>{
+  // 기본: 가장 최근에 고친 파일(파일 1)부터 모두 합침
+  const o=clone(d.list[0].o),keys=n===SETFILE?COMMON:[...YEARLY,'plan'];
+  keys.forEach(k=>{
+   const acc={};d.list.slice().reverse().forEach(f=>{const m=k==='plan'?(f.o.plan||{}):byId(f.o[k]);Object.assign(acc,m)});
+   DUPA.forEach((a,i)=>{if(a.n!==n||a.k!==k)return;
+    if(a.type==='some'){if(!$('dp_'+i).checked){delete acc[a.id];drop.push([k,a.id])}}
+    else{const c=document.querySelector(`input[name="dp_${i}"]:checked`);acc[a.id]=a.vs[c?+c.value:0]}});
+   if(k==='plan')o.plan=acc;else o[k]=Object.values(acc);
+  });
+  R.map[n]=o;R.ids[n]=d.main;d.list.forEach(f=>{if(f.id!==d.main)trash.push(f.id)});
+ });
+ if(!confirm(`합쳐서 저장하고, 나머지 같은 이름 파일 ${trash.length}개는 드라이브 휴지통으로 옮길까요?`))return;
+ closeM();
+ drop.forEach(([k,id])=>{if(k==='plan')delete S.plan[id];else S[k]=S[k].filter(x=>x.id!==id)});  // 고른 대로 이 기기에서도 뺌
+ // 이 기기 데이터와도 합침 (기준이 없으므로 같은 항목은 방금 고른 드라이브 쪽)
+ BASE=null;SY.dirty=true;await sync({R,trash,first:true,preferRemote:true});
+ render();if(SY.status==='ok')alert('합쳤어요. 이제 파일이 하나씩만 있어요.');
+}
 let reconnecting=false,autoTried=false;
 async function reconnect(){if(reconnecting)return;reconnecting=true;try{await getToken(true);await syncStart()}catch(e){SY.status='needLogin';SY.err=e.message}reconnecting=false;paint()}
-function syncPillTap(){if(!SY.enabled)return;if(SY.status==='needLogin'||SY.status==='wait'||SY.status==='err')reconnect();else go('set')}
+function syncPillTap(){if(!SY.enabled)return;if(SY.status==='dupes')return openDupes();if(SY.status==='needLogin'||SY.status==='wait'||SY.status==='err')reconnect();else go('set')}
 // 로그인이 풀린 채로 열었을 때: 처음 누르는 곳에서 자동으로 다시 연결
 document.addEventListener('click',()=>{if(!autoTried&&SY.enabled&&(SY.status==='needLogin'||SY.status==='wait')){autoTried=true;reconnect()}},true);
 // 인터넷 복구, 앱 복귀 시 못 올린 변경 자동 재시도
-window.addEventListener('online',()=>{if(SY.enabled&&SY.dirty&&SY.status!=='needLogin'&&!pushing)push()});
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&SY.enabled&&SY.dirty&&SY.status!=='needLogin'&&!pushing)push()});
+window.addEventListener('online',()=>{if(SY.enabled&&SY.dirty&&SY.status!=='needLogin'&&SY.status!=='dupes'&&!pushing)sync()});
+// 앱으로 돌아오면: 못 올린 변경은 올리고, 다른 기기에서 바뀐 것은 받아 옴. 알림 대기함도 새로 고침
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible')return;if(SY.enabled&&SY.status!=='needLogin'&&SY.status!=='dupes'&&!pushing&&(SY.dirty||Date.now()-SY.last>5*MIN))sync();if(IB.url&&IB.key)ibLoad()});
 async function initSync(){
  paint();if(!SY.enabled||!SY.clientId)return;
  try{await getToken(false);await syncStart()}catch(e){SY.status='needLogin';SY.err=e.message;paint()}
 }
 function statusText(){
  const t=SY.last?new Date(SY.last).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'';
- return {local:'연동 안 함',wait:'연결 대기',dirty:'저장 대기 중…',saving:'저장 중…',ok:'드라이브에 저장됨'+(t?' ('+t+')':''),needLogin:'다시 로그인이 필요해요 (탭해서 연결)',err:'오류: '+SY.err}[SY.status]||'';
+ return {local:'연동 안 함',wait:'연결 대기',dirty:'저장 대기 중…',saving:'저장 중…',ok:'드라이브에 저장됨'+(t?' ('+t+')':''),needLogin:'다시 로그인이 필요해요 (탭해서 연결)',dupes:'같은 이름 파일이 여러 개라 저장을 멈췄어요',err:'오류: '+SY.err}[SY.status]||'';
 }
 function paint(){
  const el=$('syncPill');
- if(el){if(!SY.enabled){el.style.display='none'}else{el.style.display='';el.className='sync'+(SY.status==='err'||SY.status==='needLogin'?' err':'');const L=({ok:'저장됨',saving:'저장 중…',dirty:'저장 대기',needLogin:'다시 연결',err:'동기화 오류',wait:'연결 중…'})[SY.status];el.innerHTML=L?ic(SY.status==='err'||SY.status==='needLogin'?'warn':'cloud',13,'in')+' '+L:''}}
+ if(el){if(!SY.enabled){el.style.display='none'}else{el.style.display='';const bad=SY.status==='err'||SY.status==='needLogin'||SY.status==='dupes';el.className='sync'+(bad?' err':'');const L=({ok:'저장됨',saving:'저장 중…',dirty:'저장 대기',needLogin:'다시 연결',err:'동기화 오류',wait:'연결 중…',dupes:'같은 이름 파일 · 눌러서 합치기'})[SY.status];el.innerHTML=L?ic(bad?'warn':'cloud',13,'in')+' '+L:''}}
  const i=$('syncInfo');if(i)i.textContent=statusText();
 }
 function syncPanel(){
- if(SY.enabled)return `<div class="sub">내 드라이브 › <b>가계부</b> 폴더에 연도별 파일로 저장돼요.<br>예) 가계부_2026.json, 가계부_설정.json</div><div class="item" style="padding:6px 0"><div class="grow">상태</div><b id="syncInfo" style="font-size:13px">${esc(statusText())}</b></div><div class="row" style="margin-top:6px"><button class="btn" onclick="syncNow()">지금 동기화</button><button class="btn ghost" onclick="disconnectDrive()">연동 해제</button></div>`;
+ if(SY.enabled)return `<div class="sub">내 드라이브 › <b>가계부</b> 폴더에 연도별 파일로 저장돼요.<br>예) 가계부_2026.json, 가계부_설정.json</div><div class="item" style="padding:6px 0"><div class="grow">상태</div><b id="syncInfo" style="font-size:13px">${esc(statusText())}</b></div>${SY.status==='dupes'?`<div class="alert over">드라이브 가계부 폴더에 같은 이름 파일이 여러 개 있어요. 데이터가 섞이지 않게 저장을 멈췄어요.<div style="margin-top:6px"><button class="btn sm" onclick="openDupes()">차이 보고 합치기</button></div></div>`:''}<div class="row" style="margin-top:6px"><button class="btn" onclick="syncNow()">지금 동기화</button><button class="btn ghost" onclick="disconnectDrive()">연동 해제</button></div>`;
  return `<div class="sub">내 구글 드라이브에 "가계부" 폴더를 만들고 연도별로 저장해요. 폰과 PC가 같은 데이터를 보게 돼요. https 주소(호스팅)에서만 동작해요.</div>
  <label>OAuth 클라이언트 ID</label><input id="sy_cid" value="${esc(SY.clientId)}" placeholder="xxxx.apps.googleusercontent.com" onchange="SY.clientId=this.value.trim();persistSY()">
  <div class="row" style="margin-top:10px"><button class="btn" onclick="connectDrive()">드라이브 연결</button></div><div class="sub" style="margin-top:8px">클라이언트 ID 만드는 방법은 안내를 받아 입력하세요. 앱은 앱이 만든 파일에만 접근하는 최소 권한을 써요.</div>`;
 }
 
-applyRecurring();render();initSync();
+render();initSync();if(IB.url&&IB.key)ibLoad();
 </script>
 </body>
 </html>
