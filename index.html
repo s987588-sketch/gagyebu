@@ -523,7 +523,7 @@ const txt=(id,v,ph)=>`<input id="${id}" value="${esc(v)}" placeholder="${ph||''}
 const dat=(id,v)=>`<input id="${id}" type="date" value="${v||''}">`;
 const done=()=>{save();closeM();render()};
 const rm=(key,id)=>{S[key]=S[key].filter(x=>x.id!==id);done()};
-const upsert=(key,id,v)=>{const o=S[key].find(x=>x.id===id);if(o)Object.assign(o,v);else S[key].push({id:uid(),...v})};
+const upsert=(key,id,v)=>{const o=S[key].find(x=>x.id===id);if(o)Object.assign(o,v,{ct:edCt(o)});else S[key].push({id:uid(),...v,ct:Date.now()})};  // 고치면 만든 때를 올림(고친 쪽이 지운 표시를 이김)
 const accSel=(id,v)=>`<select id="${id}">${opts(S.accounts,v,'선택 안 함',a=>a.name)}</select>`;
 
 // + 버튼: 지출·수입·저축 납입·대출 상환을 한 곳에서
@@ -545,7 +545,7 @@ function saveMove(id){
  const amount=+$('m_amt').value,from=$('m_from').value,to=$('m_to').value;
  if(!(amount>0))return alert('금액을 입력하세요');if(!from||!to||from===to)return alert('보낸 통장과 받은 통장을 서로 다르게 고르세요');
  const o=S.tx.find(x=>x.id===id),v={date:$('m_date').value||today(),type:'move',amount,account:from,to,memo:$('m_memo').value.trim()};
- if(o){Object.keys(o).forEach(k=>{if(k!=='id')delete o[k]});Object.assign(o,v)}else S.tx.push({id:uid(),...v});done();
+ if(o){const ct=edCt(o);Object.keys(o).forEach(k=>{if(k!=='id')delete o[k]});Object.assign(o,v,{ct})}else S.tx.push({id:uid(),...v,ct:Date.now()});done();
 }
 let txType='exp',txKind='변동';
 function txForm(t,ty){
@@ -658,7 +658,7 @@ function saveRec(id){
  if(k==='card'){v.card=$('r_kc').value;if(!v.card)return alert('카드를 고르세요 (신용카드만 보여요)')}
  if(k==='sav'){v.sid=$('r_s').value;if(!v.sid)return alert('저축 항목을 먼저 만들어 주세요 (자산 → 저축)')}
  if(k==='loan'){v.lid=$('r_l').value;if(!v.lid)return alert('대출 항목을 먼저 만들어 주세요 (자산 → 대출)')}
- const o=S.recurring.find(x=>x.id===id);if(o)Object.assign(o,v);else S.recurring.push({id:uid(),from:ymOf(today()),...v});done();
+ const o=S.recurring.find(x=>x.id===id);if(o)Object.assign(o,v,{ct:edCt(o)});else S.recurring.push({id:uid(),from:ymOf(today()),...v,ct:Date.now()});done();
 }
 function openConfirmRec(rid,ym){
  const r=S.recurring.find(x=>x.id===rid);if(!r)return;
@@ -714,7 +714,7 @@ function openMoveFinder(){
   :`${row(c.one)}<div class="row" style="margin-top:6px"><select id="mf_${k}" style="flex:1">${opts(S.accounts.filter(a=>a.id!==c.one.account),'',(c.one.type==='exp'?'받은':'보낸')+' 통장 고르기')}</select></div><div class="row" style="margin-top:6px"><button class="btn sm" onclick="convOne('${c.one.id}',$('mf_${k}').value)">통장 이동으로 바꾸기</button><button class="btn ghost sm" onclick="notMove(['${c.one.id}'])">아니에요</button></div>`}</div>`).join(''):'<div class="empty">찾은 것이 없어요</div>'}
  <div class="row" style="margin-top:12px"><button class="btn ghost grow" onclick="closeM()">닫기</button></div>`);
 }
-function toMove(t,from,to,memo){Object.keys(t).forEach(k=>{if(k!=='id'&&k!=='date'&&k!=='amount')delete t[k]});Object.assign(t,{type:'move',account:from,to,memo:memo||''})}
+function toMove(t,from,to,memo){const ct=edCt(t);Object.keys(t).forEach(k=>{if(k!=='id'&&k!=='date'&&k!=='amount')delete t[k]});Object.assign(t,{type:'move',account:from,to,memo:memo||'',ct})}
 function convPair(eid,iid){const e=S.tx.find(x=>x.id===eid),i=S.tx.find(x=>x.id===iid);if(!e||!i)return;toMove(e,e.account,i.account,e.memo||i.memo);S.tx=S.tx.filter(x=>x.id!==iid);save();render();openMoveFinder()}
 function convOne(id,other){const t=S.tx.find(x=>x.id===id);if(!t)return;if(!other)return alert('상대 통장을 고르세요');if(t.type==='exp')toMove(t,t.account,other,t.memo);else toMove(t,other,t.account,t.memo);save();render();openMoveFinder()}
 function notMove(ids){ids.forEach(id=>{const t=S.tx.find(x=>x.id===id);if(t)t.nm=true});save();openMoveFinder()}
@@ -926,6 +926,8 @@ const DEL_DAYS=180;
 const ctOf=it=>(it&&+it.ct)||0;
 const tv=t=>t==null?null:typeof t==='number'?{v:t,at:t}:{v:+t.v||0,at:+t.at||0};
 const tomb=(it,now)=>({v:ctOf(it),at:now});
+// 고친 항목의 만든 때: max(지금, 원래 만든 때+1). 원래 버전을 지운 표시(v = 원래 만든 때)보다 항상 커서, 고친 것이 지운 것을 이김
+const edCt=it=>Math.max(Date.now(),ctOf(it)+1);
 const reAddCt=(key)=>{const t=tv((S._del||{})[key]);return Math.max(Date.now(),t?t.v+1:0)};
 function splitData(D){
  D=D||S;const files={},c={};COMMON.forEach(k=>c[k]=D[k]||[]);c._del=D._del||{};files[SETFILE]=c;
@@ -966,6 +968,8 @@ function mergeKeyed(bs,L,R,o,pfx){
    else if(hr!==b||o.keepAll)out[k]=r;          // 드라이브에서 그 뒤 고친 것 · '되살리기'
    else o.newDel[pfx+k]=tomb(r,o.now);         // 이 기기에서 지운 것 → 묘비(그 항목의 만든 때)
   }
+  // 고친 쪽이 이김: 지운 표시가 있어도 고친 것이라 남긴 항목은 만든 때를 max(지금, 원래+1, 묘비+1)로 올려 모든 기기에서 남게 함
+  if(k in out&&dead(out[k]))out[k]=Object.assign({},out[k],{ct:Math.max(o.now,ctOf(out[k])+1,t.v+1)});
  });
  return out;
 }
