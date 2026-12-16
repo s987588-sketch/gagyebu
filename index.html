@@ -687,8 +687,8 @@ function exportData(){const a=document.createElement('a');a.href=URL.createObjec
 // 지운 표시(묘비)가 있는 번호의 항목이 다시 들어오면: 묘비를 지우고 만든 때를 지금으로 (드라이브의 묘비보다 늦으니 남음)
 function reviveTombed(all){
  const now=Date.now(),D=S._del||{};
- [...COMMON,...YEARLY].forEach(k=>(S[k]||[]).forEach(x=>{if(x&&(all||D[k+':'+x.id])){x.ct=now;delete D[k+':'+x.id]}}));
- Object.keys(S.plan||{}).forEach(ym=>{if(all||D['plan:'+ym]){S.plan[ym].ct=now;delete D['plan:'+ym]}});
+ [...COMMON,...YEARLY].forEach(k=>(S[k]||[]).forEach(x=>{if(x&&(all||D[k+':'+x.id])){x.ct=now;if(all)x.ri=now;delete D[k+':'+x.id]}}));
+ Object.keys(S.plan||{}).forEach(ym=>{if(all||D['plan:'+ym]){S.plan[ym].ct=now;if(all)S.plan[ym].ri=now;delete D['plan:'+ym]}});
 }
 function importData(f){if(!f)return;const r=new FileReader();r.onload=()=>{try{const d=JSON.parse(r.result);if(!d.tx||!d.categories)throw 0;if(!confirm('현재 데이터를 덮어쓸까요?'))return;const keepDel=S._del||{};S=Object.assign(clone(DEF),d);S._del={...keepDel,...(d._del||{})};reviveTombed(true);/* 백업 불러오기: 모든 항목 만든 때를 지금으로 */save();render()}catch(e){alert('올바른 백업 파일이 아니에요')}};r.readAsText(f)}
 
@@ -919,7 +919,9 @@ const FOLDER='가계부',SETFILE='가계부_설정.json',yearFile=y=>'가계부_
 const yrOf=x=>String((x&&x.date)||'').slice(0,4);
 const isYearFile=n=>/^가계부_\d{4}\.json$/.test(n),isOurFile=n=>n===SETFILE||isYearFile(n);
 const DEL_DAYS=180;
-const CLOCK_SLACK=15*60e3;   // 기기마다 시계가 다를 수 있어 둔 여유(15분)   // 지운 표시(묘비)를 이만큼 기억
+const CLOCK_SLACK=15*60e3;   // 기기마다 시계가 다를 수 있어 둔 여유(15분)
+// 묘비 시각 = 지금과 '그 항목 만든 때 + 1' 중 늦은 것 (시계가 늦은 기기에서 지워도 묘비가 항목보다 늦게 찍히게)
+const tombAt=(now,it)=>Math.max(now,(it&&+it.ct||0)+1);   // 지운 표시(묘비)를 이만큼 기억
 function splitData(D){
  D=D||S;const files={},c={};COMMON.forEach(k=>c[k]=D[k]||[]);c._del=D._del||{};files[SETFILE]=c;
  const ys={},yr=d=>(d||'').slice(0,4),get=y=>ys[y]=ys[y]||{year:+y,tx:[],deposits:[],repays:[],cardpaid:[],plan:{}};
@@ -949,15 +951,15 @@ const snap=D=>{const o={};[...COMMON,...YEARLY].forEach(k=>{o[k]={};(D[k]||[]).f
 function mergeKeyed(bs,L,R,o,pfx){
  const out={},keys=[...Object.keys(L),...Object.keys(R).filter(k=>!(k in L))];
  keys.forEach(k=>{
-  const l=L[k],r=R[k],b=bs?bs[k]:undefined,hl=l!==undefined?hj(l):undefined,hr=r!==undefined?hj(r):undefined,tomb=o.del[pfx+k],ct=it=>(it&&+it.ct||0),dead=it=>!!tomb&&!(ct(it)>=tomb),deadNew=it=>!!tomb&&!(ct(it)+CLOCK_SLACK>=tomb);
+  const l=L[k],r=R[k],b=bs?bs[k]:undefined,hl=l!==undefined?hj(l):undefined,hr=r!==undefined?hj(r):undefined,tomb=o.del[pfx+k],ct=it=>(it&&+it.ct||0),dead=it=>!!tomb&&!(ct(it)>=tomb),imported=it=>!!(it&&it.ri&&o.now-it.ri<864e5),deadNew=it=>!!tomb&&!(ct(it)+CLOCK_SLACK>=tomb);
   if(l!==undefined&&r!==undefined){out[k]=hl===hr?l:(b!==undefined&&hl===b)?r:(b!==undefined&&hr===b)?l:(o.preferRemote?r:l)}
   else if(l!==undefined){
    if(b!==undefined&&hl!==b)out[k]=l;          // 이 기기에서 고친 것은 남김
-   else if(b===undefined?!deadNew(l):!dead(l))out[k]=l;  // 묘비 없거나 묘비보다 늦게 만든 것이면 남김. 이 기기에 새로 들어온 것(다시 넣기 · 백업)은 기기 시계 차이만큼 여유
+   else if(b===undefined&&imported(l)?!deadNew(l):!dead(l))out[k]=l;  // 묘비 없거나 묘비보다 늦게 만든 것이면 남김. 하루 안에 백업에서 불러온 것만 기기 시계 차이 여유
   }else{
    if(b===undefined){if(!dead(r))out[k]=r}     // 드라이브에 새로 생긴 것
    else if(hr!==b||o.keepAll)out[k]=r;          // 드라이브에서 그 뒤 고친 것 · '되살리기'
-   else o.newDel[pfx+k]=o.now;                 // 이 기기에서 지운 것 → 묘비
+   else o.newDel[pfx+k]=tombAt(o.now,r);       // 이 기기에서 지운 것 → 묘비
   }
  });
  return out;
@@ -965,7 +967,9 @@ function mergeKeyed(bs,L,R,o,pfx){
 const byId=a=>{const m={};(a||[]).forEach(x=>{if(x&&x.id!=null)m[x.id]=x});return m};
 function merge3(base,L,R,opt){
  opt=opt||{};const now=Date.now(),miss=new Set(R._missing||[]);
- const del={...(R._del||{})};Object.entries(L._del||{}).forEach(([k,t])=>{if(!(del[k]>t))del[k]=t});
+ // 시계가 빠른 기기가 남긴 '미래' 묘비는 이 기기 시각(1분 전)으로 줄여서 비교 · 저장
+ const fix=t=>t>now+CLOCK_SLACK?now-60e3:t;
+ const del={};Object.entries(R._del||{}).forEach(([k,t])=>del[k]=fix(+t));Object.entries(L._del||{}).forEach(([k,t])=>{t=fix(+t);if(!(del[k]>t))del[k]=t});
  const o={del,newDel:{},now,preferRemote:!!opt.preferRemote,keepAll:!!opt.keepAll};
  const M=clone(DEF);
  [...COMMON,...YEARLY].forEach(k=>{
@@ -982,7 +986,7 @@ function merge3(base,L,R,opt){
   const seen=new Set(),keep=new Set();
   [...M[k]].sort((a,b)=>(+b.ct||0)-(+a.ct||0)||String(a.id).localeCompare(String(b.id))).forEach(x=>{
    const keys=[];if(x.rid&&x.rym)keys.push('r|'+x.rid+'|'+x.rym);if(x.nid)keys.push('n|'+x.nid);(x.nids||[]).forEach(n=>keys.push('n|'+n));
-   if(keys.some(q=>seen.has(q))){o.newDel[k+':'+x.id]=now;return}
+   if(keys.some(q=>seen.has(q))){o.newDel[k+':'+x.id]=tombAt(now,x);return}
    keys.forEach(q=>seen.add(q));keep.add(x);
   });
   M[k]=M[k].filter(x=>keep.has(x));
