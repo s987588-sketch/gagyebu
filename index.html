@@ -163,6 +163,7 @@ function normalize(){
  ['tx','recurring','savings','deposits','loans','repays','invests','rules','cardpaid','categories','accounts','cards'].forEach(k=>{if(!Array.isArray(S[k]))S[k]=[]});
  S.tx.forEach(t=>{if(t.type==='exp'&&!t.months)t.months=1});
  S.recurring.forEach(r=>{if(!r.kind)r.kind='exp'});
+ if(!S._del||typeof S._del!=='object')S._del={};delete S._missing;
  S.categories.forEach(c=>{if(EMOJI2IC[c.icon])c.icon=EMOJI2IC[c.icon]});
 }
 normalize();
@@ -231,7 +232,8 @@ const recPlanned=ym=>S.recurring.filter(r=>ym>=recStart(r)&&!recDone(r,ym)).map(
 function confirmRec(rid,ym,amount,date,extra){
  const r=S.recurring.find(x=>x.id===rid);if(!r)return null;
  amount=+amount||r.amount;date=date||recDate(r,ym);extra=extra||{};
- const base={id:uid(),rid,rym:ym,date,amount,...extra};
+ if(recDone(r,ym))return null;  // 이미 확인된 달
+ const base={id:'r'+rid+'_'+ym,rid,rym:ym,date,amount,...extra};  // 번호 고정: 두 기기에서 따로 확인해도 합치면 하나
  if(r.kind==='card'){const exp=sum(cardPays(ym).filter(p=>p.card===r.card),amt);S.cardpaid.push({...base,card:r.card,account:r.account||(cardOf(r.card)||{}).account||'',expected:exp});return 'card'}
  if(r.kind==='sav'){S.deposits.push({...base,sid:r.sid,account:r.account});return 'sav'}
  if(r.kind==='loan'){S.repays.push({...base,lid:r.lid,interest:0,account:r.account});return 'loan'}
@@ -678,7 +680,7 @@ function clearTx(){
  if(!n)return alert('지울 지출·수입 내역이 없어요.');
  if(!confirm(`지출·수입 내역 ${n}건을 모두 삭제할까요?\n이 기기와 구글 드라이브에서 함께 지워지고 되돌릴 수 없어요.`))return;
  if(confirm('삭제하기 전에 백업 파일을 내려받을까요? (권장)'))exportData();
- S.tx=[];save();render();
+ S.tx=[];BULK_OK=true;save();render();
  alert('지출·수입 내역을 삭제했어요.'+(SY.enabled?' 왼쪽 아래가 "저장됨"으로 바뀌면 드라이브에도 반영된 거예요.':''));
 }
 function exportData(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(S,null,1)],{type:'application/json'}));a.download='gagyebu-'+today()+'.json';a.click()}
@@ -734,6 +736,7 @@ let IB={url:'',key:''};try{Object.assign(IB,JSON.parse(localStorage.getItem(INBO
 const IB_OK_URL=/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]{20,}\/exec$/;
 let inbox={items:[],loaded:false,err:'',busy:false};
 const PAYS=['네이버페이','naverpay','npay','카카오페이','kakaopay','토스페이','tosspay','페이코','payco','스마일페이','쿠페이','쿠팡페이','ssgpay','삼성페이','애플페이','페이팔','paypal','엘페이','l.pay','11pay'];
+const CARDPAY_RE=/카드\s*대금|결제\s*대금|카드\s*값|카드\s*결제\s*금액/;
 const isPay=s=>{const t=normTxt(s);return PAYS.some(p=>t.includes(normTxt(p)))};
 async function ibCall(body){
  if(!IB_OK_URL.test(IB.url))throw new Error('받는 곳 주소가 올바르지 않아요 (https://script.google.com/macros/s/…/exec)');
@@ -747,7 +750,12 @@ async function ibCall(body){
 async function ibLoad(){
  if(!IB.url||!IB.key)return;
  inbox.busy=true;inbox.err='';
- try{const j=await ibCall({action:'list'});inbox.items=(j.items||[]).filter(x=>x&&x.id);inbox.loaded=true}catch(e){inbox.err=e.message}
+ try{
+  const j=await ibCall({action:'list'});const all=(j.items||[]).filter(x=>x&&x.id);
+  inbox.items=all.filter(x=>!IBDONE[x.id]);inbox.loaded=true;
+  const resend=all.filter(x=>IBDONE[x.id]).map(x=>x.id);   // 예전에 '처리됨' 표시가 실패한 것 다시 보내기
+  if(resend.length){try{await ibCall({action:'done',ids:resend});resend.forEach(i=>IBDONE[i].sent=true);saveIbDone()}catch(e){}}
+ }catch(e){inbox.err=e.message}
  inbox.busy=false;if(tab==='home'||tab==='list')render();if($('ibWrap'))renderInbox();
 }
 function inboxBanner(){
@@ -784,15 +792,20 @@ const MIN=60000;
 // 대기함 알림들을 묶어서 '제안'으로 만듦. 알림 해석 결과(p)는 Apps Script가 붙여 줌
 function buildSugs(items){
  const L=items.map(x=>({...x,p:x.p||{},at:+x.at||Date.now(),raw:((x.title||'')+' '+(x.text||'')).trim()})).sort((a,b)=>a.at-b.at);
- const done=new Set(),out=[],imported=new Set(S.tx.map(t=>t.nid).concat(S.deposits.map(d=>d.nid),S.repays.map(r=>r.nid),S.cardpaid.map(c=>c.nid)).filter(Boolean));
+ const done=new Set(),out=[],imported=new Set();
+ [S.tx,S.deposits,S.repays,S.cardpaid].forEach(a=>a.forEach(x=>{if(x.nid)imported.add(x.nid);(x.nids||[]).forEach(i=>imported.add(i))}));
  const take=(x,s)=>{x.forEach(i=>done.add(i.id));out.push({ids:x.map(i=>i.id),items:x,...s})};
  L.forEach(x=>{if(imported.has(x.id))take([x],{act:'skip',why:'이미 넣은 알림'})});
  const free=k=>L.filter(x=>!done.has(x.id)&&x.p.kind===k);
  // 승인 취소: 같은 금액 승인 알림과 짝 → 둘 다 넣지 않음. 짝이 없으면 이미 넣은 지출을 찾아 지우기 제안
  free('cancel').forEach(c=>{
-  const a=L.filter(x=>!done.has(x.id)&&x.p.kind==='card'&&x.p.amount===c.p.amount&&x.at<=c.at&&c.at-x.at<45*864e5).pop();
-  if(a)return take([a,c],{act:'skip',why:'승인 후 취소됨 (넣지 않음)'});
-  const t=S.tx.filter(t=>t.type==='exp'&&t.amount===c.p.amount&&dayGap(t.date,atDate(c.at))<=45).sort((p,q)=>q.date.localeCompare(p.date))[0];
+  const ck=findCard(c.raw),cm=normTxt(c.p.merchant);
+  const score=(sameCard,sameShop)=>(sameCard?2:0)+(sameShop?1:0);
+  const cands=L.filter(x=>!done.has(x.id)&&x.p.kind==='card'&&x.p.amount===c.p.amount&&x.at<=c.at&&c.at-x.at<45*864e5)
+   .map(x=>({x,s:score(ck&&findCard(x.raw)===ck,cm&&normTxt(x.p.merchant)===cm)})).sort((p,q)=>q.s-p.s||q.x.at-p.x.at);
+  if(cands.length)return take([cands[0].x,c],{act:'skip',why:'승인 후 취소됨 (넣지 않음)'});
+  const t=S.tx.filter(t=>t.type==='exp'&&t.amount===c.p.amount&&dayGap(t.date,atDate(c.at))<=45)
+   .map(t=>({t,s:score(ck&&t.card===ck.id,cm&&normTxt(t.memo).includes(cm))})).sort((p,q)=>q.s-p.s||q.t.date.localeCompare(p.t.date)).map(o=>o.t)[0];
   take([c],t?{act:'cancel',tid:t.id,why:'승인 취소 · 이미 넣은 지출을 지울까요?'}:{act:'skip',why:'승인 취소 (짝이 되는 지출 없음)'});
  });
  // 쇼핑 앱 알림(상품 이름) → 같은 금액, 20분 안의 카드·출금 알림에 붙임
@@ -807,6 +820,8 @@ function buildSugs(items){
   const r=S.recurring.find(r=>{const kw=normTxt(r.kw||r.name);return kw&&T.includes(kw)&&!recDone(r,ym)&&Math.abs(+d.slice(8)-Math.min(+r.day,daysIn(ym)))<=5});
   if(r)take([x],{act:'rec',rid:r.id,ym,amount:x.p.amount,date:d,expected:r.amount});
  }));
+ // 카드 대금 · 결제 대금 출금: 이미 카드로 쓴 돈이라 지출로 넣지 않음
+ free('out').forEach(x=>{if(CARDPAY_RE.test(x.raw+' '+(x.p.merchant||'')))take([x],{act:'skip',warn:true,why:"카드 대금 출금이에요. 지출로 넣지 않아요. 관리 → 정기 지출에 '카드 대금'으로 등록하면 다음부터 '결제 확인됨'으로 바뀌어요."})});
  // 나머지: 지출 · 수입
  L.filter(x=>!done.has(x.id)).forEach(x=>{
   const p=x.p,d=atDate(x.at);
@@ -841,7 +856,7 @@ function renderInbox(keep){
  w.innerHTML=SUGS.map((s,k)=>{
   const raw=`<div class="raw">${s.items.map(i=>esc(i.raw)).join('\n')}</div>`;
   const tm=`<div class="sub">${s.items.map(i=>new Date(i.at).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})).join(' · ')}</div>`;
-  if(s.act==='skip')return `<div class="ib">${tm}${raw}<div class="row sp" style="margin-top:6px"><span class="sub">${esc(s.why)}</span><button class="btn ghost sm" onclick="ibDone(${k})">${s.manual?'지우기':'확인'}</button></div></div>`;
+  if(s.act==='skip')return `<div class="ib">${tm}${raw}<div class="row sp" style="margin-top:6px"><span class="${s.warn?'alert':'sub'}" style="${s.warn?'margin:0':''}">${esc(s.why)}</span><button class="btn ghost sm" onclick="ibDone(${k})">${s.manual?'지우기':'확인'}</button></div></div>`;
   if(s.act==='cancel'){const t=S.tx.find(x=>x.id===s.tid);return `<div class="ib">${tm}${raw}<div class="diff">${t?t.date+' · '+won(t.amount)+' · '+esc(t.memo||cat(t.cat).name):''}</div><div class="row sp" style="margin-top:6px"><span class="sub">${esc(s.why)}</span></div><div class="row" style="margin-top:6px"><button class="btn sm del" onclick="ibCancel(${k})">그 지출 지우기</button><button class="btn ghost sm" onclick="ibDone(${k})">그냥 두기</button></div></div>`}
   if(s.act==='move')return `<div class="ib">${tm}${raw}<div style="margin-top:6px"><span class="tag">통장 이동</span> ${won(s.amount)} · ${esc(accName(s.from))} → ${esc(accName(s.to))}</div><div class="row" style="margin-top:6px"><button class="btn sm" onclick="ibMove(${k})">통장 이동으로 넣기</button><button class="btn ghost sm" onclick="ibDone(${k})">넣지 않기</button></div></div>`;
   if(s.act==='rec'){const r=S.recurring.find(x=>x.id===s.rid)||{};return `<div class="ib">${tm}${raw}<div style="margin-top:6px"><span class="tag pl">정기 지출</span> ${esc(r.name)} · ${REC_KIND[r.kind]||''}</div><div class="sub">예정 ${won(s.expected)} → 알림 ${won(s.amount)}${s.amount!==s.expected?' <b class="exp">(금액이 달라요 · 알림 금액으로 넣어요)</b>':''}</div><div class="row" style="margin-top:6px"><button class="btn sm" onclick="ibRec(${k})">확인됨으로 넣기</button><button class="btn ghost sm" onclick="ibAsTx(${k})">일반 지출로</button></div></div>`}
@@ -855,22 +870,29 @@ function renderInbox(keep){
   <div class="row" style="margin-top:8px"><button class="btn sm grow" onclick="ibTx(${k})">넣기</button>${s.needMemo?`<button class="btn ghost sm" onclick="ibTx(${k},true)">나중에 적기</button>`:''}<button class="btn ghost sm" onclick="ibDone(${k})">넣지 않기</button></div></div>`;
  }).join('');
 }
-// 처리한 알림은 받는 곳에 '처리됨'으로 알림 (실패해도 nid로 다시 들어가지 않음)
-async function ibMark(ids){inbox.items=inbox.items.filter(x=>!ids.includes(x.id));try{await ibCall({action:'done',ids})}catch(e){inbox.err='처리 표시 실패: '+e.message}}
+// 처리한 알림 번호는 이 기기에 45일 기억(짝으로 묶인 것 모두). '처리됨' 표시가 실패해도 다시 나오지 않고, 다음에 다시 보냄
+const IBDONE_KEY='gagyebu.inbox.done';
+let IBDONE={};try{IBDONE=JSON.parse(localStorage.getItem(IBDONE_KEY))||{}}catch(e){}
+const saveIbDone=()=>{const cut=Date.now()-45*864e5;Object.keys(IBDONE).forEach(k=>{if(IBDONE[k].t<cut)delete IBDONE[k]});localStorage.setItem(IBDONE_KEY,JSON.stringify(IBDONE))};
+async function ibMark(ids){
+ ids.forEach(i=>IBDONE[i]={t:Date.now(),sent:false});saveIbDone();
+ inbox.items=inbox.items.filter(x=>!ids.includes(x.id));
+ try{await ibCall({action:'done',ids});ids.forEach(i=>{if(IBDONE[i])IBDONE[i].sent=true});saveIbDone()}catch(e){inbox.err='처리 표시 실패(다음에 다시 보내요): '+e.message}
+}
 function ibFinish(k){const s=SUGS[k];save();ibMark(s.ids);renderInbox();render()}
 function ibDone(k){ibFinish(k)}
 function ibTx(k,later){
  const s=SUGS[k],a=+$('ib_a'+k).value,c=$('ib_c'+k).value,m=$('ib_m'+k).value.trim();
  if(!(a>0))return alert('금액을 입력하세요');if(!c)return alert('카테고리를 골라 주세요');
  if(s.needMemo&&!m&&!later)return alert("무엇을 샀는지 적거나 '나중에 적기'를 누르세요");
- const t={id:uid(),date:$('ib_d'+k).value||s.date,type:s.act,kind:s.act==='exp'?'변동':'',amount:a,months:1,paidBefore:0,cat:c,card:s.act==='exp'?$('ib_k'+k).value:'',account:$('ib_acc'+k).value,memo:m||s.memo||'',nid:s.ids[0]};
+ const t={id:uid(),date:$('ib_d'+k).value||s.date,type:s.act,kind:s.act==='exp'?'변동':'',amount:a,months:1,paidBefore:0,cat:c,card:s.act==='exp'?$('ib_k'+k).value:'',account:$('ib_acc'+k).value,memo:m||s.memo||'',nid:s.ids[0],nids:s.ids};
  if(s.act==='exp'&&s.needMemo&&!m)t.needMemo=true;
  S.tx.push(t);
  learnRule(m&&!s.needMemo?m:(s.merchant&&!isPay(s.merchant)?s.merchant:m),c);
  ibFinish(k);
 }
-function ibMove(k){const s=SUGS[k];S.tx.push({id:uid(),date:s.date,type:'move',amount:s.amount,account:s.from,to:s.to,memo:s.memo||'',nid:s.ids[0]});ibFinish(k)}
-function ibRec(k){const s=SUGS[k];confirmRec(s.rid,s.ym,s.amount,s.date,{nid:s.ids[0]});ibFinish(k)}
+function ibMove(k){const s=SUGS[k];S.tx.push({id:uid(),date:s.date,type:'move',amount:s.amount,account:s.from,to:s.to,memo:s.memo||'',nid:s.ids[0],nids:s.ids});ibFinish(k)}
+function ibRec(k){const s=SUGS[k];confirmRec(s.rid,s.ym,s.amount,s.date,{nid:s.ids[0],nids:s.ids});ibFinish(k)}
 function ibAsTx(k){const s=SUGS[k],x=s.items[0],c=findCard(x.raw);SUGS[k]={ids:s.ids,items:s.items,act:'exp',amount:s.amount,date:s.date,card:c?c.id:'',account:c?c.account||'':(findAcc(x.raw)||{}).id||'',cat:'',memo:x.p.merchant||'',merchant:x.p.merchant||'',needMemo:false};renderInbox(true)}
 function ibCancel(k){const s=SUGS[k];if(!confirm('이미 넣은 지출을 지울까요?'))return;S.tx=S.tx.filter(t=>t.id!==s.tid);ibFinish(k)}
 
@@ -889,8 +911,9 @@ const COMMON=['categories','accounts','cards','recurring','savings','loans','inv
 const YEARLY=['tx','deposits','repays','cardpaid'];
 const FOLDER='가계부',SETFILE='가계부_설정.json',yearFile=y=>'가계부_'+y+'.json';
 const isYearFile=n=>/^가계부_\d{4}\.json$/.test(n),isOurFile=n=>n===SETFILE||isYearFile(n);
+const DEL_DAYS=180;   // 지운 표시(묘비)를 이만큼 기억
 function splitData(D){
- D=D||S;const files={},c={};COMMON.forEach(k=>c[k]=D[k]||[]);files[SETFILE]=c;
+ D=D||S;const files={},c={};COMMON.forEach(k=>c[k]=D[k]||[]);c._del=D._del||{};files[SETFILE]=c;
  const ys={},yr=d=>(d||'').slice(0,4),get=y=>ys[y]=ys[y]||{year:+y,tx:[],deposits:[],repays:[],cardpaid:[],plan:{}};
  Object.keys(SY.files).forEach(n=>{const m=n.match(/^가계부_(\d{4})\.json$/);if(m)get(m[1])});
  YEARLY.forEach(k=>(D[k]||[]).forEach(x=>get(yr(x.date)||String(new Date().getFullYear()))[k].push(x)));
@@ -898,31 +921,59 @@ function splitData(D){
  Object.keys(ys).forEach(y=>files[yearFile(y)]=ys[y]);
  return files;
 }
-// 드라이브 파일들(이름→내용)을 하나의 가계부 데이터로
+// 드라이브 파일들(이름→내용)을 하나의 가계부 데이터로.
+// 예전 앱이 저장한 파일에는 새 칸(rules · cardpaid · _del)이 없음 → 그 칸은 '모름'(_missing)으로 표시해 지운 것으로 보지 않음
 function combine(map){
- const b=clone(DEF),c=map[SETFILE];if(c)COMMON.forEach(k=>{if(c[k])b[k]=c[k]});
+ const b=clone(DEF),c=map[SETFILE],miss=new Set();
+ if(c)COMMON.forEach(k=>{if(Array.isArray(c[k]))b[k]=c[k];else miss.add(k)});else COMMON.forEach(k=>miss.add(k));
+ b._del=c&&c._del&&typeof c._del==='object'?c._del:{};
  YEARLY.forEach(k=>b[k]=[]);b.plan={};
- Object.keys(map).sort().forEach(n=>{if(!isYearFile(n))return;const y=map[n];YEARLY.forEach(k=>b[k].push(...(y[k]||[])));Object.assign(b.plan,y.plan||{})});
+ Object.keys(map).filter(isYearFile).sort().forEach(n=>{const y=map[n]||{};YEARLY.forEach(k=>{if(Array.isArray(y[k]))b[k].push(...y[k]);else miss.add(k)});Object.assign(b.plan,y.plan||{})});
+ b._missing=[...miss];
  return b;
 }
 const snap=D=>{const o={};[...COMMON,...YEARLY].forEach(k=>{o[k]={};(D[k]||[]).forEach(x=>o[k][x.id]=hj(x))});o.plan={};Object.keys(D.plan||{}).forEach(k=>o.plan[k]=hj(D.plan[k]));return o};
-// 세 갈래 합치기: base(지난번 맞춘 상태) · 이 기기 · 드라이브. 한쪽만 바꾼 것은 그쪽, 둘 다 바꾸면 preferRemote에 따라
-function mergeKeyed(bs,L,R,preferRemote){
+// 세 갈래 합치기: base(지난번 맞춘 상태) · 이 기기(L) · 드라이브(R)
+// - 한쪽만 바꾼 것은 그쪽, 둘 다 바꾸면 preferRemote에 따라
+// - 이 기기에서 지운 것: 지운 표시(묘비)를 남기고 지움
+// - 드라이브에 없는 것: 묘비가 있을 때만 지움. 묘비 없이 사라진 것(예전 앱 · 동시 저장으로 덮어써진 것)은 지우지 않고 남김
+function mergeKeyed(bs,L,R,o,pfx){
  const out={},keys=[...Object.keys(L),...Object.keys(R).filter(k=>!(k in L))];
  keys.forEach(k=>{
-  const l=L[k],r=R[k],b=bs?bs[k]:undefined,hl=l!==undefined?hj(l):undefined,hr=r!==undefined?hj(r):undefined;
-  if(l!==undefined&&r!==undefined){out[k]=hl===hr?l:(b!==undefined&&hl===b)?r:(b!==undefined&&hr===b)?l:(preferRemote?r:l)}
-  else if(l!==undefined){if(b===undefined||hl!==b)out[k]=l}      // 드라이브에서 지운 것: 이 기기에서 그 뒤 고치지 않았으면 지움
-  else{if(b===undefined||hr!==b)out[k]=r}                       // 이 기기에서 지운 것: 드라이브에서 그 뒤 고치지 않았으면 지움
+  const l=L[k],r=R[k],b=bs?bs[k]:undefined,hl=l!==undefined?hj(l):undefined,hr=r!==undefined?hj(r):undefined,dead=!o.keepAll&&o.del[pfx+k];
+  if(l!==undefined&&r!==undefined){out[k]=hl===hr?l:(b!==undefined&&hl===b)?r:(b!==undefined&&hr===b)?l:(o.preferRemote?r:l)}
+  else if(l!==undefined){
+   if(b!==undefined&&hl!==b)out[k]=l;          // 이 기기에서 고친 것은 남김
+   else if(!dead)out[k]=l;                     // 묘비 없으면 남김
+  }else{
+   if(b===undefined){if(!dead)out[k]=r}        // 드라이브에 새로 생긴 것
+   else if(hr!==b||o.keepAll)out[k]=r;          // 드라이브에서 그 뒤 고친 것 · '되살리기'
+   else o.newDel[pfx+k]=o.now;                 // 이 기기에서 지운 것 → 묘비
+  }
  });
  return out;
 }
 const byId=a=>{const m={};(a||[]).forEach(x=>{if(x&&x.id!=null)m[x.id]=x});return m};
-function merge3(base,L,R,preferRemote){
+function merge3(base,L,R,opt){
+ opt=opt||{};const now=Date.now(),miss=new Set(R._missing||[]);
+ const del={...(R._del||{}),...(L._del||{})},o={del,newDel:{},now,preferRemote:!!opt.preferRemote,keepAll:!!opt.keepAll};
  const M=clone(DEF);
- [...COMMON,...YEARLY].forEach(k=>M[k]=Object.values(mergeKeyed(base&&base[k],byId(L[k]),byId(R[k]),preferRemote)));
- M.plan=mergeKeyed(base&&base.plan,L.plan||{},R.plan||{},preferRemote);
+ [...COMMON,...YEARLY].forEach(k=>M[k]=miss.has(k)?clone(L[k]||[]):Object.values(mergeKeyed(base&&base[k],byId(L[k]),byId(R[k]),o,k+':')));
+ M.plan=mergeKeyed(base&&base.plan,L.plan||{},R.plan||{},o,'plan:');
+ // 같은 정기 지출 같은 달 · 같은 알림 번호는 하나만
+ YEARLY.forEach(k=>{const seen=new Set();M[k]=M[k].filter(x=>{const keys=[];if(x.rid&&x.rym)keys.push('r|'+x.rid+'|'+x.rym);if(x.nid)keys.push('n|'+x.nid);(x.nids||[]).forEach(n=>keys.push('n|'+n));if(keys.some(q=>seen.has(q)))return false;keys.forEach(q=>seen.add(q));return true})});
+ const cut=now-DEL_DAYS*864e5;M._del={};Object.entries({...del,...o.newDel}).forEach(([k,t])=>{if(t>cut)M._del[k]=t});
  return M;
+}
+// 저장 결과가 드라이브(또는 이 기기)에서 한꺼번에 많이 없애면 true
+function bigLoss(M,R,L){
+ let n=0,empty=[];
+ [...COMMON,...YEARLY].forEach(k=>{
+  const m=byId(M[k]);let lost=0;
+  [R[k]||[],L[k]||[]].forEach(arr=>{const g=arr.filter(x=>x&&!m[x.id]).length;lost=Math.max(lost,g);if(arr.length>=2&&!(M[k]||[]).length)empty.push(DESC[k]||k)});
+  n+=lost;
+ });
+ return n>=5||empty.length?{n,empty:[...new Set(empty)]}:null;
 }
 let accessToken='',tokenExp=0;
 try{const k=JSON.parse(localStorage.getItem('gagyebu.tok')||'null');if(k&&k.exp>Date.now()+60000){accessToken=k.t;tokenExp=k.exp}}catch(e){}
@@ -965,13 +1016,19 @@ async function putFile(name,obj,id){
  const r=await dapi('upload/drive/v3/files'+(id?'/'+id:'')+'?uploadType=multipart&fields=id',{method:id?'PATCH':'POST',headers:{'Content-Type':'multipart/related; boundary='+b},body});
  return (await r.json()).id;
 }
-// 드라이브 폴더를 읽음. 같은 이름 파일이 여럿이면 dupes에 모두 담아 둠(자동으로 합치거나 지우지 않음)
-async function readRemote(){
+// 폴더 안 가계부 파일 목록(번호 · 이름 · 고친 때 · 버전)
+async function listOurs(){
  await ensureFolder();
  const q=encodeURIComponent("'"+SY.folderId+"' in parents and trashed=false");
  let files=[],pt='';
- do{const j=await (await dapi('drive/v3/files?q='+q+'&fields=nextPageToken,files(id,name,modifiedTime)&pageSize=200'+(pt?'&pageToken='+pt:''))).json();files=files.concat(j.files||[]);pt=j.nextPageToken||''}while(pt);
- const byName={};files.filter(f=>isOurFile(f.name)).forEach(f=>(byName[f.name]=byName[f.name]||[]).push(f));
+ do{const j=await (await dapi('drive/v3/files?q='+q+'&fields=nextPageToken,files(id,name,modifiedTime,version)&pageSize=200'+(pt?'&pageToken='+pt:''))).json();files=files.concat(j.files||[]);pt=j.nextPageToken||''}while(pt);
+ return files.filter(f=>isOurFile(f.name));
+}
+const stamp=fs=>fs.map(f=>f.id+'|'+f.name+'|'+(f.version||'')+'|'+(f.modifiedTime||'')).sort().join(',');
+// 드라이브 폴더를 읽음. 같은 이름 파일이 여럿이면 dupes에 모두 담아 둠(자동으로 합치거나 지우지 않음)
+async function readRemote(){
+ const files=await listOurs();
+ const byName={};files.forEach(f=>(byName[f.name]=byName[f.name]||[]).push(f));
  const map={},ids={},dupes={};
  for(const [n,arr] of Object.entries(byName)){
   arr.sort((a,b)=>(b.modifiedTime||'').localeCompare(a.modifiedTime||''));
@@ -980,36 +1037,47 @@ async function readRemote(){
   map[n]=list.find(x=>x.id===main.id).o;ids[n]=main.id;
   if(arr.length>1)dupes[n]={main:main.id,list};
  }
- return {map,ids,dupes};
+ return {map,ids,dupes,stamp:stamp(files)};
 }
-let pushTimer=null,pushing=false,pushAgain=false,DUP=null;
+let pushTimer=null,pushing=false,pushAgain=false,DUP=null,BULK_OK=false;
 function schedulePush(){
  if(!SY.enabled)return;
  SY.dirty=true;if(SY.status!=='dupes')SY.status='dirty';persistSY();paint();
  clearTimeout(pushTimer);pushTimer=setTimeout(()=>sync(),1500);
 }
-// 한 번의 동기화: 드라이브 읽기 → 합치기 → 바뀐 파일만 쓰기. 덮어쓰기 전에 항상 최신 파일을 다시 읽음
+// 한 번의 동기화: 드라이브 읽기 → 합치기 → 쓰기 직전에 드라이브가 그사이 바뀌었는지 다시 확인(바뀌었으면 처음부터) → 바뀐 파일만 쓰기
 async function sync(opt={}){
  if(pushing){pushAgain=true;return}
  pushing=true;
  try{
   SY.status='saving';paint();
-  const R=opt.R||await readRemote();
-  if(Object.keys(R.dupes).length&&!opt.R){DUP=R;SY.status='dupes';SY.err='';pushing=false;paint();if(tab==='set')render();return}
-  const hasRemote=Object.keys(R.map).length>0,before=hj(S);
-  let M;
-  if(!hasRemote)M=clone(S);
-  else if(!BASE&&!SY.dirty&&!opt.first)M=combine(R.map);                // 예전 버전에서 넘어온 기기: 드라이브 그대로 받기
-  else M=merge3(BASE,S,combine(R.map),!!opt.preferRemote);
+  const before=hj(S);let R=opt.R,M,written,tries=0;
+  for(;;){
+   if(!R)R=await readRemote();
+   if(Object.keys(R.dupes).length&&!opt.R){DUP=R;SY.status='dupes';SY.err='';pushing=false;paint();if(tab==='set')render();return}
+   const hasRemote=Object.keys(R.map).length>0,RC=hasRemote?combine(R.map):null;
+   if(!hasRemote)M=clone(S);
+   else if(!BASE&&!SY.dirty&&!opt.first)M=RC;                       // 예전 버전에서 넘어온 기기(올리지 않은 변경 없음): 드라이브 그대로
+   else M=merge3(BASE,S,RC,{preferRemote:!!opt.preferRemote});       // 예전 버전 + 올리지 않은 변경: 기준 없이 합침(아무것도 지우지 않고 더하기만)
+   // 한꺼번에 많이 사라지면 멈추고 물음
+   if(hasRemote&&!BULK_OK){const loss=bigLoss(M,RC,S);if(loss){
+    const ok=confirm(`이번 저장으로 ${loss.n}건이 없어지게 돼요${loss.empty.length?' ('+loss.empty.join(', ')+' 전부)':''}.\n\n직접 지운 게 맞으면 [확인]\n아니면 [취소] → 지우지 않고 모두 남겨요(되살리기).`);
+    if(!ok)M=merge3(BASE,S,RC,{preferRemote:!!opt.preferRemote,keepAll:true});
+   }}
+   delete M._missing;written=clone(M);
+   // 쓰기 직전 확인: 다른 기기가 그사이 저장했으면 다시 읽어서 합치기 (최대 3번)
+   if(!opt.R&&tries<3){const now=await listOurs();if(stamp(now)!==R.stamp){tries++;R=null;continue}}
+   break;
+  }
   S=M;normalize();localStorage.setItem(KEY,JSON.stringify(S));
-  const written=clone(S),files=splitData(written);
+  const files=splitData(written);
   for(const [n,o] of Object.entries(files)){
    const hs=hj(o);
    if(R.map[n]&&hj(R.map[n])===hs){SY.files[n]={id:R.ids[n],hash:hs};continue}
    const id=await putFile(n,o,R.ids[n]);SY.files[n]={id,hash:hs};
   }
   for(const id of (opt.trash||[]))await dapi('drive/v3/files/'+id+'?fields=id',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({trashed:true})});
-  BASE=snap(written);persistBase();DUP=null;
+  BASE=snap(written);persistBase();DUP=null;BULK_OK=false;
   if(!pushAgain){SY.dirty=false;SY.status='ok';SY.last=Date.now();SY.err=''}
   persistSY();
   if(hj(S)!==before)render();
@@ -1031,7 +1099,7 @@ async function connectDrive(){
   if(Object.keys(R.map).length&&local){
    if(!confirm('드라이브 "가계부" 폴더에 저장된 데이터가 있어요.\n이 기기 데이터와 합칠까요? (같은 항목이 서로 다르면 드라이브 것을 써요)\n\n취소하면 연결하지 않아요. 먼저 관리 → 데이터 백업에서 내보내기를 해 두세요.')){SY.enabled=false;persistSY();paint();return}
    SY.dirty=true;await sync({R,first:true,preferRemote:true});
-  }else if(Object.keys(R.map).length){S=combine(R.map);normalize();SY.dirty=false;await sync({R})}
+  }else if(Object.keys(R.map).length){S=combine(R.map);delete S._missing;normalize();SY.dirty=false;await sync({R})}
   else{SY.dirty=true;await sync({R})}
   persistSY();paint();render();
  }catch(e){SY.enabled=false;SY.status='local';persistSY();paint();alert(e.message)}
@@ -1047,9 +1115,9 @@ async function syncNow(){try{await getToken(true);await sync()}catch(e){SY.statu
 const DESC={tx:'내역',deposits:'저축 납입',repays:'대출 상환',cardpaid:'카드 대금 확인',categories:'카테고리',accounts:'통장',cards:'카드',recurring:'정기 지출',savings:'저축',loans:'대출',invests:'투자',rules:'분류 규칙',plan:'예산'};
 function descItem(k,x){
  if(!x)return '';
- if(k==='tx')return `${x.date} · ${x.type==='inc'?'수입':x.type==='move'?'통장 이동':'지출'} ${won(x.amount)}${x.memo?' · '+esc(x.memo):''}`;
- if(k==='plan')return '예산 · 쓸 금액 '+won(x.monthly||0)+' · 수입 '+won(x.income||0);
- if(x.date)return `${x.date} · ${won(x.amount||0)}`;
+ if(k==='tx')return `${esc(x.date)} · ${x.type==='inc'?'수입':x.type==='move'?'통장 이동':'지출'} ${won(+x.amount||0)}${x.memo?' · '+esc(x.memo):''}`;
+ if(k==='plan')return '예산 · 쓸 금액 '+won(+x.monthly||0)+' · 수입 '+won(+x.income||0);
+ if(x.date)return `${esc(x.date)} · ${won(+x.amount||0)}`;
  return esc(x.name||x.kw||x.id);
 }
 function dupAnalysis(R){
@@ -1074,33 +1142,43 @@ function openDupes(){
  DUPA=dupAnalysis(DUP);
  const dt=t=>t?new Date(t).toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'';
  const head=Object.entries(DUP.dupes).map(([n,d])=>`<div class="diff"><b>${esc(n)}</b> · ${d.list.length}개<br>${d.list.map((f,i)=>`파일 ${i+1}: 고친 때 ${dt(f.modifiedTime)} · 내역 ${(f.o.tx||[]).length}건`).join('<br>')}</div>`).join('');
- modal(`<h1>같은 이름 파일 합치기</h1><div class="sub" style="margin-top:4px">드라이브 가계부 폴더에 같은 이름 파일이 여러 개 있어서 저장을 멈췄어요. 아래를 보고 고른 뒤 '합쳐서 저장'을 누르면 하나로 합치고, 나머지는 드라이브 휴지통으로 옮겨요(30일 안에 되살릴 수 있어요).</div>
+ const some=DUPA.filter(a=>a.type==='some').length;
+ modal(`<h1>같은 이름 파일 합치기</h1><div class="sub" style="margin-top:4px">드라이브 가계부 폴더에 같은 이름 파일이 여러 개 있어서 저장을 멈췄어요. 아래를 하나씩 고른 뒤 '합쳐서 저장'을 누르면 하나로 합치고, 나머지는 드라이브 휴지통으로 옮겨요(30일 안에 되살릴 수 있어요).</div>
  ${head}
- ${DUPA.length?DUPA.map((a,i)=>a.type==='some'?`<div class="ib"><div class="sub">${DESC[a.k]} · 한쪽 파일에만 있음 (${a.vs.map((v,j)=>v!==undefined?'파일 '+(j+1):'').filter(Boolean).join(', ')})</div><div class="diff">${descItem(a.k,a.vs.find(v=>v!==undefined))}</div><label class="chk"><input type="checkbox" id="dp_${i}" checked> 남기기</label></div>`
-  :`<div class="ib"><div class="sub">${DESC[a.k]} · 파일마다 내용이 달라요. 남길 것을 고르세요</div>${a.vs.map((v,j)=>`<label class="chk"><input type="radio" name="dp_${i}" value="${j}" ${j===0?'checked':''}> 파일 ${j+1}: ${descItem(a.k,v)}</label>`).join('')}</div>`).join(''):'<div class="empty">내용 차이는 없어요. 그대로 합치면 돼요.</div>'}
+ ${some?`<div class="alert">한쪽 파일에만 있는 것이 ${some}건이에요. 한쪽에서 <b>지운 것</b>일 수도, 한쪽에서만 <b>넣은 것</b>일 수도 있어서 미리 골라 두지 않았어요. 하나씩 '남기기'나 '빼기'를 골라 주세요.</div>`:''}
+ ${DUPA.length?DUPA.map((a,i)=>a.type==='some'?`<div class="ib" id="dpb_${i}"><div class="sub">${DESC[a.k]} · 한쪽 파일에만 있음 (${a.vs.map((v,j)=>v!==undefined?'파일 '+(j+1):'').filter(Boolean).join(', ')})</div><div class="diff">${descItem(a.k,a.vs.find(v=>v!==undefined))}</div><div class="row"><label class="chk"><input type="radio" name="dp_${i}" value="keep"> 남기기</label><label class="chk"><input type="radio" name="dp_${i}" value="drop"> 빼기</label></div></div>`
+  :`<div class="ib"><div class="sub">${DESC[a.k]} · 파일마다 내용이 달라요. 남길 것을 고르세요 (기본: 가장 최근 파일)</div>${a.vs.map((v,j)=>`<label class="chk"><input type="radio" name="dp_${i}" value="${j}" ${j===0?'checked':''}> 파일 ${j+1}: ${descItem(a.k,v)}</label>`).join('')}</div>`).join(''):'<div class="empty">내용 차이는 없어요. 그대로 합치면 돼요.</div>'}
  <div class="row" style="margin-top:14px"><button class="btn grow" onclick="resolveDupes()">합쳐서 저장</button><button class="btn ghost" onclick="exportData()">먼저 백업 내려받기</button><button class="btn ghost" onclick="closeM()">닫기</button></div>`);
 }
 async function resolveDupes(){
  if(!DUP)return;
+ // 고르지 않은 '한쪽에만 있음'이 있으면 멈춤
+ const miss=DUPA.map((a,i)=>a.type==='some'&&!document.querySelector(`input[name="dp_${i}"]:checked`)?i:-1).filter(i=>i>=0);
+ if(miss.length){alert(`아직 고르지 않은 것이 ${miss.length}건 있어요. '남기기'나 '빼기'를 골라 주세요.`);const el=$('dpb_'+miss[0]);if(el)el.scrollIntoView({block:'center'});return}
+ // 누르는 사이 드라이브가 바뀌었으면 다시 읽고 화면을 새로 만듦
+ try{const now=await listOurs();if(stamp(now)!==DUP.stamp){DUP=await readRemote();if(!Object.keys(DUP.dupes).length){DUP=null;closeM();alert('그사이 같은 이름 파일이 정리됐어요.');return sync()}alert('그사이 드라이브 파일이 바뀌어서 화면을 새로 만들었어요. 다시 골라 주세요.');return openDupes()}}
+ catch(e){return alert('드라이브를 다시 확인하지 못했어요: '+e.message)}
  const R={map:{},ids:{},dupes:{}},trash=[],drop=[];
  Object.keys(DUP.map).forEach(n=>{R.map[n]=DUP.map[n];R.ids[n]=DUP.ids[n]});
  Object.entries(DUP.dupes).forEach(([n,d])=>{
-  // 기본: 가장 최근에 고친 파일(파일 1)부터 모두 합침
   const o=clone(d.list[0].o),keys=n===SETFILE?COMMON:[...YEARLY,'plan'];
   keys.forEach(k=>{
    const acc={};d.list.slice().reverse().forEach(f=>{const m=k==='plan'?(f.o.plan||{}):byId(f.o[k]);Object.assign(acc,m)});
    DUPA.forEach((a,i)=>{if(a.n!==n||a.k!==k)return;
-    if(a.type==='some'){if(!$('dp_'+i).checked){delete acc[a.id];drop.push([k,a.id])}}
-    else{const c=document.querySelector(`input[name="dp_${i}"]:checked`);acc[a.id]=a.vs[c?+c.value:0]}});
+    const c=document.querySelector(`input[name="dp_${i}"]:checked`);
+    if(a.type==='some'){if(c&&c.value==='drop'){delete acc[a.id];drop.push([k,a.id])}}
+    else acc[a.id]=a.vs[c?+c.value:0]});
    if(k==='plan')o.plan=acc;else o[k]=Object.values(acc);
   });
   R.map[n]=o;R.ids[n]=d.main;d.list.forEach(f=>{if(f.id!==d.main)trash.push(f.id)});
  });
  if(!confirm(`합쳐서 저장하고, 나머지 같은 이름 파일 ${trash.length}개는 드라이브 휴지통으로 옮길까요?`))return;
  closeM();
- drop.forEach(([k,id])=>{if(k==='plan')delete S.plan[id];else S[k]=S[k].filter(x=>x.id!==id)});  // 고른 대로 이 기기에서도 뺌
- // 이 기기 데이터와도 합침 (기준이 없으므로 같은 항목은 방금 고른 드라이브 쪽)
- BASE=null;SY.dirty=true;await sync({R,trash,first:true,preferRemote:true});
+ // '빼기'로 고른 것은 이 기기에서도 빼고, 다른 기기에서 되살아나지 않게 지운 표시(묘비)를 남김
+ S._del=S._del||{};
+ drop.forEach(([k,id])=>{if(k==='plan')delete S.plan[id];else S[k]=S[k].filter(x=>x.id!==id);S._del[k+':'+id]=Date.now()});
+ R.dupes={};R.stamp='';
+ BASE=null;SY.dirty=true;BULK_OK=true;await sync({R,trash,first:true,preferRemote:true});
  render();if(SY.status==='ok')alert('합쳤어요. 이제 파일이 하나씩만 있어요.');
 }
 let reconnecting=false,autoTried=false;
