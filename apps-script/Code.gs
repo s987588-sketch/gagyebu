@@ -40,9 +40,16 @@ var ALLOWED = [
   'com.kbstar.kbbank', 'com.shinhan.sbanking', 'com.wooribank.smart.npib', 'com.kebhana.hanapush', 'nh.smart.banking',
   'com.ibk.android.ionebank', 'com.kakaobank.channel', 'viva.republica.toss', 'com.kbankwith.smartbank',
   'com.smg.spbs', 'com.epost.psf.sdsi',
-  // 쇼핑 · 간편결제
-  'com.coupang.mobile', 'com.nhn.android.search', 'com.naverfin.payapp', 'com.kakaopay.app', 'com.nhnent.payapp'
+  // 쇼핑 · 간편결제 (네이버 앱 com.nhn.android.search 는 일반 알림이 많아 기본에서 뺌. 필요하면 ALLOWED_APPS 에 더하기)
+  'com.coupang.mobile', 'com.naverfin.payapp', 'com.kakaopay.app', 'com.nhnent.payapp'
 ];
+
+// 메신저 · 문자 · 메일 · SNS 앱은 ALLOWED_APPS 에 적혀 있어도 늘 거절
+var ALWAYS_DENY = ['com.kakao.talk', 'com.samsung.android.messaging', 'com.google.android.apps.messaging', 'com.android.mms',
+  'com.android.messaging', 'jp.naver.line.android', 'org.telegram.messenger', 'org.thunderdog.challegram', 'com.facebook.orca',
+  'com.whatsapp', 'com.instagram.android', 'com.discord', 'com.google.android.gm', 'com.samsung.android.email.provider',
+  'com.microsoft.office.outlook', 'com.nhn.android.mail', 'com.daum.android.mail', 'com.kakao.story', 'com.twitter.android',
+  'com.facebook.katana', 'com.tencent.mm', 'com.snapchat.android'];
 
 // ---------- 처음 한 번: 대기함 탭 + 열쇠 만들기 ----------
 function setup() {
@@ -157,7 +164,8 @@ function add_(req) {
   var text = String(req.text || '').slice(0, MAX_TEXT);
   if (!title && !text) return { ok: false, error: 'empty' };
   // 허락한 앱만 (패키지 이름이 정확히 같아야 함)
-  if (allowedApps_().indexOf(app.toLowerCase()) < 0) { noteRejected_(app); return { ok: false, error: 'app' }; }
+  var low = app.toLowerCase();
+  if (ALWAYS_DENY.indexOf(low) >= 0 || allowedApps_().indexOf(low) < 0) { noteRejected_(app); return { ok: false, error: 'app' }; }
   // 같은 알림이 2분 안에 또 오면 한 번만
   var c = CacheService.getScriptCache();
   var fp = Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, app + '|' + title + '|' + text));
