@@ -685,12 +685,12 @@ function clearTx(){
 }
 function exportData(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(S,null,1)],{type:'application/json'}));a.download='gagyebu-'+today()+'.json';a.click()}
 // 지운 표시(묘비)가 있는 번호의 항목이 다시 들어오면: 묘비를 지우고 만든 때를 지금으로 (드라이브의 묘비보다 늦으니 남음)
-function reviveTombed(){
+function reviveTombed(all){
  const now=Date.now(),D=S._del||{};
- [...COMMON,...YEARLY].forEach(k=>(S[k]||[]).forEach(x=>{if(x&&D[k+':'+x.id]){x.ct=now;delete D[k+':'+x.id]}}));
- Object.keys(S.plan||{}).forEach(ym=>{if(D['plan:'+ym]){S.plan[ym].ct=now;delete D['plan:'+ym]}});
+ [...COMMON,...YEARLY].forEach(k=>(S[k]||[]).forEach(x=>{if(x&&(all||D[k+':'+x.id])){x.ct=now;delete D[k+':'+x.id]}}));
+ Object.keys(S.plan||{}).forEach(ym=>{if(all||D['plan:'+ym]){S.plan[ym].ct=now;delete D['plan:'+ym]}});
 }
-function importData(f){if(!f)return;const r=new FileReader();r.onload=()=>{try{const d=JSON.parse(r.result);if(!d.tx||!d.categories)throw 0;if(!confirm('현재 데이터를 덮어쓸까요?'))return;const keepDel=S._del||{};S=Object.assign(clone(DEF),d);S._del={...keepDel,...(d._del||{})};reviveTombed();save();render()}catch(e){alert('올바른 백업 파일이 아니에요')}};r.readAsText(f)}
+function importData(f){if(!f)return;const r=new FileReader();r.onload=()=>{try{const d=JSON.parse(r.result);if(!d.tx||!d.categories)throw 0;if(!confirm('현재 데이터를 덮어쓸까요?'))return;const keepDel=S._del||{};S=Object.assign(clone(DEF),d);S._del={...keepDel,...(d._del||{})};reviveTombed(true);/* 백업 불러오기: 모든 항목 만든 때를 지금으로 */save();render()}catch(e){alert('올바른 백업 파일이 아니에요')}};r.readAsText(f)}
 
 
 // ---- 예전에 잘못 들어간 통장 이동 찾기 ----
@@ -918,7 +918,8 @@ const YEARLY=['tx','deposits','repays','cardpaid'];
 const FOLDER='가계부',SETFILE='가계부_설정.json',yearFile=y=>'가계부_'+y+'.json';
 const yrOf=x=>String((x&&x.date)||'').slice(0,4);
 const isYearFile=n=>/^가계부_\d{4}\.json$/.test(n),isOurFile=n=>n===SETFILE||isYearFile(n);
-const DEL_DAYS=180;   // 지운 표시(묘비)를 이만큼 기억
+const DEL_DAYS=180;
+const CLOCK_SLACK=15*60e3;   // 기기마다 시계가 다를 수 있어 둔 여유(15분)   // 지운 표시(묘비)를 이만큼 기억
 function splitData(D){
  D=D||S;const files={},c={};COMMON.forEach(k=>c[k]=D[k]||[]);c._del=D._del||{};files[SETFILE]=c;
  const ys={},yr=d=>(d||'').slice(0,4),get=y=>ys[y]=ys[y]||{year:+y,tx:[],deposits:[],repays:[],cardpaid:[],plan:{}};
@@ -948,11 +949,11 @@ const snap=D=>{const o={};[...COMMON,...YEARLY].forEach(k=>{o[k]={};(D[k]||[]).f
 function mergeKeyed(bs,L,R,o,pfx){
  const out={},keys=[...Object.keys(L),...Object.keys(R).filter(k=>!(k in L))];
  keys.forEach(k=>{
-  const l=L[k],r=R[k],b=bs?bs[k]:undefined,hl=l!==undefined?hj(l):undefined,hr=r!==undefined?hj(r):undefined,tomb=o.del[pfx+k],dead=it=>!!tomb&&!((it&&+it.ct||0)>=tomb);
+  const l=L[k],r=R[k],b=bs?bs[k]:undefined,hl=l!==undefined?hj(l):undefined,hr=r!==undefined?hj(r):undefined,tomb=o.del[pfx+k],ct=it=>(it&&+it.ct||0),dead=it=>!!tomb&&!(ct(it)>=tomb),deadNew=it=>!!tomb&&!(ct(it)+CLOCK_SLACK>=tomb);
   if(l!==undefined&&r!==undefined){out[k]=hl===hr?l:(b!==undefined&&hl===b)?r:(b!==undefined&&hr===b)?l:(o.preferRemote?r:l)}
   else if(l!==undefined){
    if(b!==undefined&&hl!==b)out[k]=l;          // 이 기기에서 고친 것은 남김
-   else if(!dead(l))out[k]=l;                  // 묘비 없거나 묘비보다 늦게 만든 것이면 남김
+   else if(b===undefined?!deadNew(l):!dead(l))out[k]=l;  // 묘비 없거나 묘비보다 늦게 만든 것이면 남김. 이 기기에 새로 들어온 것(다시 넣기 · 백업)은 기기 시계 차이만큼 여유
   }else{
    if(b===undefined){if(!dead(r))out[k]=r}     // 드라이브에 새로 생긴 것
    else if(hr!==b||o.keepAll)out[k]=r;          // 드라이브에서 그 뒤 고친 것 · '되살리기'
@@ -975,8 +976,17 @@ function merge3(base,L,R,opt){
   M[k]=Object.values(mergeKeyed(base&&base[k],byId(L[k]),byId(Rk),o,k+':'));
  });
  M.plan=mergeKeyed(base&&base.plan,L.plan||{},R.plan||{},o,'plan:');
- // 같은 정기 지출 같은 달 · 같은 알림 번호는 하나만
- YEARLY.forEach(k=>{const seen=new Set();M[k]=M[k].filter(x=>{const keys=[];if(x.rid&&x.rym)keys.push('r|'+x.rid+'|'+x.rym);if(x.nid)keys.push('n|'+x.nid);(x.nids||[]).forEach(n=>keys.push('n|'+n));if(keys.some(q=>seen.has(q)))return false;keys.forEach(q=>seen.add(q));return true})});
+ // 같은 정기 지출 같은 달 · 같은 알림 번호는 하나만. 어느 기기에서든 같은 것을 고르게: 만든 때가 늦은 것, 같으면 번호 순.
+ // 진 쪽에는 지운 표시를 남겨 다른 기기에서 다시 올라오지 않게 함
+ YEARLY.forEach(k=>{
+  const seen=new Set(),keep=new Set();
+  [...M[k]].sort((a,b)=>(+b.ct||0)-(+a.ct||0)||String(a.id).localeCompare(String(b.id))).forEach(x=>{
+   const keys=[];if(x.rid&&x.rym)keys.push('r|'+x.rid+'|'+x.rym);if(x.nid)keys.push('n|'+x.nid);(x.nids||[]).forEach(n=>keys.push('n|'+n));
+   if(keys.some(q=>seen.has(q))){o.newDel[k+':'+x.id]=now;return}
+   keys.forEach(q=>seen.add(q));keep.add(x);
+  });
+  M[k]=M[k].filter(x=>keep.has(x));
+ });
  // 살아남은 항목의 묘비는 지움(드라이브에도 반영)
  const alive=new Set();[...COMMON,...YEARLY].forEach(k=>(M[k]||[]).forEach(x=>alive.add(k+':'+x.id)));Object.keys(M.plan).forEach(y=>alive.add('plan:'+y));
  const cut=now-DEL_DAYS*864e5;M._del={};Object.entries({...del,...o.newDel}).forEach(([k,t])=>{if(t>cut&&!alive.has(k))M._del[k]=t});
