@@ -1,22 +1,10 @@
 {
   "hosting": {
-    "public": ".",
-    "ignore": [
-      ".git",
-      ".git/**",
-      "**/.git/**",
-      ".firebase/**",
-      ".github/**",
-      "**/.*",
-      "**/.*/**",
-      "firebase.json",
-      ".firebaserc",
-      "README.md",
-      "**/*.md",
-      "**/*.json",
-      "**/*.log",
-      "**/node_modules/**"
+    "public": "_site",
+    "predeploy": [
+      "node tools/build-site.js"
     ],
+    "ignore": [],
     "cleanUrls": false,
     "headers": [
       {
